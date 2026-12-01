@@ -18,6 +18,8 @@ const { createLimitsStore } = await import('../src/limits/store.ts');
 const { buildManifest } = await import('../src/storage/envelope.ts');
 const { restoreBundle } = await import('../src/storage/store.ts');
 const { createCaseViews } = await import('../src/app/case-views.ts');
+const { createCalculationStore } = await import('../src/calc/model.ts');
+const { restoreCalculations, saveCalculations } = await import('../src/calc/envelope.ts');
 
 let passed = 0;
 async function check(label, fn) {
@@ -26,6 +28,7 @@ async function check(label, fn) {
   console.log(`ok - ${label}`);
 }
 
+const KINDS = ['area', 'bus', 'generator', 'interface'];
 const AREA = { kind: 'area' };
 const FLOW = { kind: 'interface', variant: 'Power Flow (MW)' };
 
@@ -59,13 +62,15 @@ function bundle(restoredCases, extra = {}) {
     lookups: new Map(),
     limits: { shared: undefined, byIndex: new Map(), dropped: 0 },
     inventory: { records: [] },
+    calculations: [],
     ...extra,
   };
 }
 
 /** A loaded study, a fake host over it and the list of what the host did. */
-function setup({ read, load, download, save, attachThrowsOn, throwIn = [] } = {}) {
+function setup({ read, load, download, save, attachThrowsOn, throwIn = [], contents } = {}) {
   const store = new CaseStore();
+  const calcStore = createCalculationStore();
   const old = store.createCase('SAMPLE_old');
   store.attachTable(old.id, AREA, 'old:area');
   const limits = createLimitsStore();
@@ -135,11 +140,12 @@ function setup({ read, load, download, save, attachThrowsOn, throwIn = [] } = {}
     dropCaseBuffers: (id) => calls.push(`dropCaseBuffers ${id}`),
     contents: () => {
       calls.push('contents');
-      return { layout: ['time'] };
+      return contents ? contents() : { layout: ['time'] };
     },
     restoreView: (loaded, made) => {
       calls.push({ restoreView: made });
       fail('restoreView');
+      return restoreCalculations(loaded.calculations ?? [], made, calcStore, KINDS).warnings;
     },
     adoptGroups: (loaded, named, taken) => {
       calls.push('adoptGroups');
@@ -155,7 +161,7 @@ function setup({ read, load, download, save, attachThrowsOn, throwIn = [] } = {}
   };
   for (const kind of ['area', 'interface', 'bus', 'generator']) said.set(kind, [`${kind} account`]);
   said.set('session', ['earlier session note']);
-  return { store, old, limits, calls, said, flow: createSaveRestore(host) };
+  return { store, old, limits, calcStore, calls, said, flow: createSaveRestore(host) };
 }
 
 const index = (calls, match) =>
@@ -496,6 +502,127 @@ await check('a Case spanning three years keeps its span through both restore pat
     assert.deepEqual(views.spanOfCase(restored.id), { firstYear: 2035, numYears: 3 }, path);
     assert.deepEqual(views.loadedYears(), [2035, 2036, 2037], `${path}: every year of the span`);
   }
+});
+
+// ------------------------------------------------------------ Calculations
+
+const savedCalc = (name, caseIndex) => ({
+  name,
+  unit: 'MW',
+  temporal: 'MEAN',
+  operands: [
+    {
+      case: caseIndex,
+      caseName: 'SAMPLE_b',
+      kind: 'interface',
+      slotKey: 'interface Power Flow (MW)',
+      variable: 'Power Flow (MW)',
+      unit: 'MW',
+      entity: 'SAMPLE_P01',
+    },
+  ],
+  formula: { v: 1, tree: { op: '*', a: { x: 1 }, b: { n: 2 } } },
+});
+const { readSavedCalculations } = await import('../src/calc/envelope.ts');
+
+await check('both restore paths adopt Calculations onto the Cases made, by index', async () => {
+  const saved = () =>
+    bundle([savedCase('SAMPLE_a', [AREA]), savedCase('SAMPLE_b', [FLOW])], {
+      calculations: readSavedCalculations([savedCalc('Doubled', 1)]).entries,
+    });
+  for (const path of ['file', 'load']) {
+    const { store, calcStore, flow } = setup({ read: saved, load: saved });
+    if (path === 'file') await flow.restoreBundleFile(file('SAMPLE.gvmb'));
+    else await flow.loadAll();
+    const made = store.listCases();
+    assert.equal(calcStore.list().length, 1, path);
+    assert.equal(calcStore.list()[0].operands[0].series.caseId, made[1].id, `${path}: by index`);
+  }
+});
+
+await check('a bundle with no calculations empties the store on both paths', async () => {
+  const saved = () => bundle([savedCase('SAMPLE_a', [AREA])], { calculations: [] });
+  for (const path of ['file', 'load']) {
+    const { calcStore, flow } = setup({ read: saved, load: saved });
+    calcStore.adopt(1, () => [
+      { name: 'Old', unit: '', temporal: 'MEAN', operands: [], formula: { x: 1 } },
+    ]);
+    assert.equal(calcStore.list().length, 1, path);
+    if (path === 'file') await flow.restoreBundleFile(file('SAMPLE.gvmb'));
+    else await flow.loadAll();
+    assert.deepEqual(calcStore.list(), [], path);
+  }
+});
+
+await check('a restore warning from the view reaches the notes on both paths', async () => {
+  const saved = () =>
+    bundle([savedCase('SAMPLE_a', [AREA])], {
+      calculations: readSavedCalculations([
+        {
+          ...savedCalc('Odd', 0),
+          operands: [{ ...savedCalc('x', 0).operands[0], kind: 'turbine' }],
+        },
+      ]).entries,
+    });
+  const mentions = (lines) => lines.some((line) => /“Odd”.*“turbine”/.test(line));
+  const { flow: byFile } = setup({ read: saved });
+  assert.ok(mentions(await byFile.restoreBundleFile(file('SAMPLE.gvmb'))), 'file');
+  const { flow: byLoad, said } = setup({ load: saved });
+  await byLoad.loadAll();
+  assert.ok(mentions(said.get('session')), 'load');
+});
+
+await check('a save warning joins the note of every outcome that wrote the file', async () => {
+  const warn = 'Calculation “Mystery” is kept as saved, but a Case or Calculation was removed.';
+  const contents = () => ({
+    layout: ['time'],
+    calculations: { entries: [], calcIds: [], warnings: [warn] },
+  });
+  const ok = setup({ contents });
+  await ok.flow.saveAll();
+  assert.equal(ok.said.get('session').at(-1), warn, 'saved both places');
+  const partial = setup({
+    contents,
+    save: () => {
+      throw new Error('SAMPLE quota');
+    },
+  });
+  await partial.flow.saveAll();
+  assert.equal(partial.said.get('session').at(-1), warn, 'saved to the file only');
+  const cancelled = setup({
+    contents,
+    download: () => {
+      throw new DOMException('cancelled', 'AbortError');
+    },
+  });
+  await cancelled.flow.saveAll();
+  assert.deepEqual(cancelled.said.get('session'), ['Save cancelled.'], 'nothing was written');
+  const clean = setup();
+  await clean.flow.saveAll();
+  assert.equal(clean.said.get('session').length, 1, 'no warning, no extra line');
+});
+
+await check('an unreadable Calculation is written back as saved by the same save', async () => {
+  const raw = {
+    ...savedCalc('Newer', 0),
+    formula: { v: 3, tree: { fn: 'log', args: [{ x: 1 }] } },
+  };
+  const { store, calcStore, flow, calls } = setup({
+    read: () =>
+      bundle([savedCase('SAMPLE_a', [AREA])], {
+        calculations: readSavedCalculations([raw]).entries,
+      }),
+    contents: () => ({
+      calculations: saveCalculations(
+        calcStore.list(),
+        store.listCases().map((c) => c.id),
+      ),
+    }),
+  });
+  await flow.restoreBundleFile(file('SAMPLE.gvmb'));
+  await flow.saveAll();
+  const saved = calls.find((call) => call.download).contents.calculations;
+  assert.deepEqual(saved.entries, [raw]);
 });
 
 console.log(`\n${passed} save/restore checks passed.`);

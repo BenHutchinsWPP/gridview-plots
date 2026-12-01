@@ -17,6 +17,9 @@
 //     a dot, which Tabulator reads as a nested path.
 //   * A drag makes a cell range, never a text selection: Tabulator's Ctrl+C
 //     copies a live text selection in place of the range (`styles.css`).
+//   * A tab's row actions are buttons in a last, frozen column that is no
+//     BrowseColumn: it sorts, filters, moves and copies as nothing, and its
+//     press is neither a range start nor a preview.
 //   * A header control (the Selected tab's "Switch all" row) is a native
 //     `<select>` on the header's second line. It keeps its mouse and key
 //     events from Tabulator, whose sort, column drag and range keys would
@@ -53,16 +56,19 @@ import {
   filteringColumnLabels,
   headerSignature,
   moveColumnTo,
+  rowExtras,
   setGroupBy,
   visibleColumns,
   type BrowseRowRef,
   type BrowseTab,
+  type RowAction,
   type SelectionEntry,
   type SelectionStore,
   type SortState,
   type SwitchControl,
   type ViewState,
 } from './browse-model';
+import { cellText, clipboardCell, escapeHtml, plainClipboard } from './cell-text';
 
 // Clipboard's Ctrl+C binding reads the edit module's state, so Edit is
 // registered although no cell is editable.
@@ -91,6 +97,8 @@ export interface BrowseTableHost {
   /** By KEY: the handler outlives the paint, and the drawer re-resolves the
    * key against the tab on screen. */
   toggleFilterPopover(columnKey: string, button: HTMLElement): void;
+  /** A button in a row's actions cell was clicked. */
+  onRowAction(actionId: string, ref: BrowseRowRef): void;
   /** The host renders, which repaints this table. */
   onSelectionChange(pinned: readonly SelectionEntry[], previewed: BrowseRowRef | null): void;
 }
@@ -100,7 +108,16 @@ export interface BrowseTable {
   clear(): void;
 }
 
-type GridRow = Record<string, unknown> & { _id: string; _ref: BrowseRowRef; _row: number };
+type GridRow = Record<string, unknown> & {
+  _id: string;
+  _ref: BrowseRowRef;
+  _row: number;
+  /** Read from the tab that made the row (`rowExtras`), never from the tab
+   * on screen when the formatter runs. */
+  _actions: readonly RowAction[];
+  _titles: readonly (string | undefined)[];
+  _muted: readonly boolean[];
+};
 
 /** The group-by control's glyph: rows gathered under a bracket. An icon, not
  * the word, so a header is not widened by a control on every column. The
@@ -129,6 +146,7 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
   let current: BrowseTab | null = null;
   /** Positional field to column key, for the painted columns. */
   let keyOfField = new Map<string, string>();
+  let escapedLabels = new Set<string>();
   /** Widths the user dragged, by column key, so a header rebuild keeps them. */
   const widths = new Map<string, number>();
   /** The rows on screen, so a draw that would load the same rows loads none. */
@@ -169,6 +187,10 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
     clipboardCopyRowRange: 'range',
     clipboardCopyStyled: false,
     clipboardCopyConfig: { columnHeaders: true, rowHeaders: false, columnGroups: false },
+    // Tabulator writes the html flavour's header and cells with innerHTML, so
+    // both arrive escaped; the plain flavour takes the same header line.
+    clipboardCopyFormatter: (type: string, out: string) =>
+      type === 'plain' ? plainClipboard(out, escapedLabels) : out,
     // The typings lag the option: a rowHeader takes a column definition.
     rowHeader: {
       field: '_id',
@@ -292,6 +314,12 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
     const control = tab.switches?.get(key);
     if (!control) return line;
     line.appendChild(switchSelect(control, key, 'browse-switch'));
+    if (control.note !== undefined) {
+      const note = document.createElement('span');
+      note.className = 'browse-switch-name';
+      note.textContent = control.note;
+      line.appendChild(note);
+    }
     return line;
   }
 
@@ -392,11 +420,46 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
     }
   }
 
+  /** A cell's text with the column's per-row hover and muting. */
+  function markedCell(data: GridRow, at: number, text: HTMLElement): HTMLElement {
+    const title = data._titles[at];
+    if (title !== undefined) text.title = title;
+    if (data._muted[at]) text.classList.add('browse-cell-muted');
+    return text;
+  }
+
+  /** One row's action buttons. The press is kept from Tabulator, whose
+   * mousedown starts a range and whose click previews the row. */
+  function actionsCell(actions: readonly RowAction[], ref: BrowseRowRef): HTMLElement {
+    const wrap = document.createElement('span');
+    wrap.className = 'browse-row-actions';
+    for (const action of actions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn browse-row-action';
+      button.dataset.action = action.id;
+      button.textContent = action.label;
+      if (action.title !== undefined) button.title = action.title;
+      for (const type of ['mousedown', 'dblclick'] as const) {
+        button.addEventListener(type, (event) => event.stopPropagation());
+      }
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        host.onRowAction(action.id, ref);
+      });
+      wrap.appendChild(button);
+    }
+    return wrap;
+  }
+
+  const ACTIONS_FIELD = 'actions';
+
   function columnsOf(tab: BrowseTab, view: ViewState): ColumnDefinition[] {
     const columns = visibleColumns(tab, view);
     keyOfField = new Map(columns.map((column, i) => [`c${i}`, column.key]));
-    return columns.map((column, i) => ({
-      title: column.label,
+    escapedLabels = new Set(columns.map((column) => escapeHtml(column.label)));
+    const defs: ColumnDefinition[] = columns.map((column, i) => ({
+      title: escapeHtml(column.label),
       field: `c${i}`,
       width: widths.get(column.key),
       hozAlign: column.kind === 'number' ? 'right' : 'left',
@@ -409,14 +472,10 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
         const control = current?.rowSwitches?.get(column.key)?.(data._row);
         return control
           ? switchSelect(control, column.key, 'browse-cell-switch')
-          : String(data[`d${i}`] ?? '');
+          : markedCell(data, i, cellText(data[`d${i}`]));
       },
-      formatterClipboard: (cell) => {
-        const value = cell.getValue();
-        if (value === null || value === undefined) return '';
-        if (typeof value === 'number') return Number.isFinite(value) ? value : '';
-        return value;
-      },
+      titleClipboard: escapeHtml(column.label),
+      formatterClipboard: (cell) => clipboardCell(cell.getValue()),
       headerClick: (event) => {
         if (column.context || (event.target as HTMLElement).closest('button, select')) return;
         const now = host.view();
@@ -432,6 +491,21 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
         host.setView({ ...now, sort: { key: column.key, direction } });
       },
     }));
+    if (tab.rowActions) {
+      defs.push({
+        title: escapeHtml(''),
+        field: ACTIONS_FIELD,
+        frozen: true,
+        headerSort: false,
+        resizable: false,
+        clipboard: false,
+        formatter: (cell) => {
+          const data = cell.getData() as GridRow;
+          return actionsCell(data._actions, data._ref);
+        },
+      });
+    }
+    return defs;
   }
 
   function rowsOf(tab: BrowseTab, view: ViewState, order: Int32Array): GridRow[] {
@@ -440,7 +514,15 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
     for (let i = 0; i < order.length; i++) {
       const rowIndex = order[i];
       const ref = tab.rows[rowIndex];
-      const row: GridRow = { _id: ref.id, _ref: ref, _row: rowIndex };
+      const extras = rowExtras(tab, columns, rowIndex);
+      const row: GridRow = {
+        _id: ref.id,
+        _ref: ref,
+        _row: rowIndex,
+        _actions: extras.actions,
+        _titles: extras.titles,
+        _muted: extras.muted,
+      };
       for (let c = 0; c < columns.length; c++) {
         const value = columns[c].value(rowIndex);
         row[`c${c}`] = value;

@@ -68,6 +68,8 @@ const {
   visibleColumns,
   visibleRows,
   withoutEmptyRows,
+  rowExtras,
+  noticeShown,
 } = await import('../src/ui/browse-model.ts');
 const { buildGeneratorTab } = await import('../src/tables/generator/ui/browse.ts');
 const { browseDescriptor, browseTableCsv } = await import('../src/ui/browse-csv.ts');
@@ -4561,6 +4563,92 @@ const interfaceTableIn = (data) => ({
   ok('the drawer drops empty rows from both builds of a kind tab, never from Selected');
 }
 
+{
+  // A tab that lists rows with no hours keeps them; one that does not has its
+  // per-row actions follow the rows that stay.
+  const columns = [
+    { key: 'name', label: 'Name', kind: 'text' },
+    { key: 'stat.n', label: 'Hours', kind: 'number', computed: true },
+  ];
+  const cells = [
+    ['A', 3],
+    ['B', 0],
+    ['C', 5],
+  ];
+  const withActions = {
+    ...fakeTab(columns, cells),
+    rowActions: (row) => [{ id: `edit:${row}`, label: `Edit ${cells[row][0]}` }],
+  };
+  const kept = withoutEmptyRows({ ...withActions, keepsEmptyRows: true });
+  assert.equal(kept.rows.length, 3);
+  assert.deepEqual(kept.notes, []);
+  ok('keepsEmptyRows leaves a zero-hour row, and says nothing is hidden');
+  const dropped = withoutEmptyRows(withActions);
+  assert.deepEqual(
+    dropped.rows.map((r) => r.id),
+    ['row0', 'row2'],
+  );
+  assert.deepEqual(dropped.rowActions(1), [{ id: 'edit:2', label: 'Edit C' }]);
+  assert.deepEqual(dropped.rowActions(0), [{ id: 'edit:0', label: 'Edit A' }]);
+  ok('row actions follow their rows when empty rows are dropped');
+  const plain = { ...fakeTab(columns, cells) };
+  assert.equal('rowActions' in withoutEmptyRows(plain), false);
+  assert.notEqual(
+    headerSignature(withActions, NO_VIEW),
+    headerSignature(plain, NO_VIEW),
+    'a tab with row actions repaints its header',
+  );
+  ok('a tab without rowActions gains none, and the actions column is in the header signature');
+
+  // A row's extras are read from its own tab, by its own index.
+  const marked = {
+    ...withActions,
+    columns: withActions.columns.map((c) =>
+      c.key === 'name'
+        ? { ...c, cellTitle: (r) => (r === 2 ? 'why' : undefined), cellMuted: (r) => r === 2 }
+        : c,
+    ),
+  };
+  const extras = rowExtras(marked, marked.columns, 2);
+  assert.deepEqual(extras.actions, [{ id: 'edit:2', label: 'Edit C' }]);
+  assert.deepEqual(extras.titles, ['why', undefined]);
+  assert.deepEqual(extras.muted, [true, false]);
+  assert.deepEqual(rowExtras(plain, plain.columns, 0).actions, []);
+  ok("rowExtras reads a row's actions, titles and muting from the tab that owns it");
+  assert.equal(noticeShown({ tabId: 'a', text: 'x' }, 'a')?.text, 'x');
+  assert.equal(noticeShown({ tabId: 'a', text: 'x' }, 'b'), null);
+  assert.equal(noticeShown(null, 'a'), null);
+  ok('a notice shows only on the tab it was raised for');
+}
+
+{
+  // A Calculation's row id carries neither name nor unit, and only a ref whose
+  // KIND and slot key both say Calculation takes it.
+  const { calculationRef } = await import('../src/calc/model.ts');
+  const { pinLines } = await import('../src/ui/browse-model.ts');
+  const calc = { id: 'calc-1', name: 'Hydro CF', unit: 'MW', rev: 1, operands: [], formula: null };
+  for (const perUnit of [false, true]) {
+    const ref = calculationRef(calc, 0, perUnit);
+    assert.equal(ref.id, rowIdOf(ref), 'the hand-built id and rowIdOf agree');
+    assert.equal(ref.id, perUnit ? 'calculation calc-1 | p.u.' : 'calculation calc-1');
+    assert.equal(rowIdOf({ ...ref, label: 'Renamed' }), ref.id, 'a rename does not change it');
+    assert.equal(rowIdOf({ ...ref, variable: 'GW', unit: 'GW' }), ref.id, 'nor does a unit');
+  }
+  const crafted = {
+    kind: 'bus',
+    caseId: 'c1',
+    slotKey: 'calculation calc-1',
+    entity: 7,
+    variable: 'LMP',
+  };
+  const craftedId = rowIdOf(crafted);
+  assert.equal(craftedId, 'c1 | calculation calc-1 | 7 | LMP', 'a Case ref keeps its id');
+  const lines = pinLines(['calculation calc-1', craftedId], []);
+  assert.equal(lines.get('calculation calc-1').reason, 'its Calculation was deleted');
+  assert.equal(lines.get(craftedId).reason, 'its table is no longer loaded');
+  ok('a Calculation row id is its slot key plus p.u., and a missing pin says why');
+}
+
 console.log(`\n${checks} checks passed.`);
 
 // ------------------------------------- the three fuel columns on the tab
@@ -4791,7 +4879,7 @@ console.log(`\n${checks} checks passed.`);
   const restores = main.match(/browseDrawer\.setSelection\([^;]*;/g) ?? [];
   assert.ok(restores.length > 0, 'main.ts restores the pinned selection');
   for (const call of restores) {
-    assert.match(call, /restorePins\(loaded\.pins, made\)/, call);
+    assert.match(call, /restorePins\(loaded\.pins, made[,)]/, call);
   }
   for (const kind of ['area', 'bus', 'generator', 'interface']) {
     const source = readFileSync(
@@ -5721,7 +5809,7 @@ console.log(`\n${checks} checks passed.`);
   const change = drawer.slice(drawer.indexOf("variableSelect.addEventListener('change'"));
   assert.ok(!change.slice(0, change.indexOf('\n  });')).includes('onSelectedVariableChange'));
   assert.match(drawer, /perUnitToggle\.hidden = onSelected;/);
-  assert.match(drawer, /variableField\.hidden = onSelected;/);
+  assert.match(drawer, /variableField\.hidden = onSelected \|\| shown\.variables\.length === 0;/);
   const row = drawer.slice(drawer.indexOf('function switches('));
   for (const handler of ['onSelectedCaseChange', 'onSelectedVariableChange', 'onSelectedPercent']) {
     assert.ok(row.includes(`handlers.${handler}(`), `the Switch all row reaches ${handler}`);
@@ -6614,5 +6702,198 @@ console.log(`\n${checks} checks passed.`);
   clearBusGroups();
   ok(
     'authored memberships join in their kinds, intersect before grouping, freeze into pins and survive restore',
+  );
+}
+
+// A Calculation pin on the Selected tab: Case and Variable leave it where it
+// is and say so; its Unit still switches.
+{
+  const { caseSwitch, retargetCase } = await import('../src/ui/browse-retarget.ts');
+  const { calculationRetarget } = await import('../src/app/browse-wiring.ts');
+  const { calculationRef } = await import('../src/calc/model.ts');
+  const { selectedCaseCell, selectedEntityCell } = await import('../src/ui/browse-model.ts');
+  const LOAD = 'Load (MWh)';
+  const calc = { id: 'calc-1', name: 'Net load', unit: 'MWh' };
+  const kinds = {
+    area: areaRetarget(
+      ['a', 'b'].map((caseId) => ({
+        caseId,
+        slotKey: 'area',
+        data: areaTable(['AREA_AV'], [LOAD], () => 1),
+      })),
+      (variable, data) => combinesAcrossAreas(variable, [data]),
+    ),
+    calculation: calculationRetarget([calc]),
+  };
+  const cases = [
+    { id: 'a', name: 'Base', label: 'Base' },
+    { id: 'b', name: 'Alt', label: 'Alt' },
+  ];
+  const av = withRowId({
+    kind: 'area',
+    caseId: 'a',
+    slotKey: 'area',
+    entity: 'AREA_AV',
+    variable: LOAD,
+    unit: 'MWh',
+    axisIndex: 0,
+  });
+  const cref = calculationRef(calc, 0, false);
+  const entries = [
+    { ref: av, color: '#a' },
+    { ref: cref, color: '#b' },
+  ];
+
+  const offered = caseSwitch([av, cref], kinds, cases);
+  assert.equal(offered.leftOut, 1);
+  assert.equal(offered.caseId, 'a', 'the Case pin alone decides what is shared');
+  assert.equal(offered.cases.find((o) => o.id === 'b').blocked, undefined);
+  assert.equal(variableSwitch([av, cref], kinds).leftOut, 1);
+  assert.equal(caseSwitch([av], kinds, cases).leftOut, undefined);
+
+  const toB = retargetCase(entries, 'b', cases, kinds);
+  assert.equal(toB[1], entries[1], 'the Calculation entry is the same object');
+  assert.equal(toB[0].ref.caseId, 'b');
+  assert.equal(retargetVariable(entries, 'Anything', kinds)[1], entries[1]);
+  assert.equal(retargetVariable([entries[1]], calc.unit, kinds)[0], entries[1]);
+
+  const pct = retargetPercent([entries[1]], true, kinds);
+  assert.equal(pct[0].ref.id, 'calculation calc-1 | p.u.');
+  assert.equal(pct[0].ref.unit, '%');
+  assert.equal(pct[0].ref.perUnit, true);
+  const home = retargetPercent(pct, false, kinds);
+  assert.equal(home[0].ref.id, 'calculation calc-1');
+  assert.equal(home[0].ref.unit, 'MWh');
+  assert.equal(percentSwitch([cref], kinds).refusal, undefined);
+
+  const nothing = 'A Calculation picks its own Cases and series, so there is nothing to switch.';
+  assert.equal(caseSwitch([cref], kinds, cases).refusal, nothing);
+  assert.equal(variableSwitch([cref], kinds).refusal, nothing);
+
+  const caseLabel = (id) => (id === '' ? 'a Case no longer loaded' : id === 'a' ? 'Base' : id);
+  assert.equal(selectedCaseCell(cref, caseLabel), 'Calculation');
+  assert.equal(selectedEntityCell(cref, caseLabel), 'Net load');
+  assert.equal(selectedCaseCell(av, caseLabel), 'Base');
+  assert.equal(selectedEntityCell(av, caseLabel), 'AREA_AV');
+  // A Case pin's Entity cell is the line's label, as the drawer painted it.
+  const { subjectLabel } = await import('../src/series/label.ts');
+  assert.equal(
+    selectedEntityCell(av, caseLabel),
+    subjectLabel({
+      caseLabel: 'Base',
+      kind: 'area',
+      variable: LOAD,
+      unit: 'MWh',
+      subject: 'AREA_AV',
+    }),
+  );
+
+  // The header repaints when its note moves.
+  const control = (note) => ({
+    options: [{ value: 'a', label: 'Base' }],
+    value: 'a',
+    title: 't',
+    ...(note ? { note } : {}),
+    onChange() {},
+  });
+  const sigOf = (c) =>
+    headerSignature(
+      {
+        id: 'selected',
+        label: 'Selected',
+        rows: [],
+        notes: [],
+        columns: [
+          { key: 'selected.Case', label: 'Case', kind: 'text', computed: false, value: () => '' },
+        ],
+        switches: new Map([['selected.Case', c]]),
+      },
+      NO_VIEW,
+    );
+  assert.notEqual(sigOf(control()), sigOf(control('leaves out 1 Calculation')));
+  ok(
+    'a Calculation pin keeps its place under the Case and Variable switches and still takes the Unit switch',
+  );
+}
+
+// Two Calculations of different units: a Case or Variable switch never moves
+// one onto the other's row, and the Variable switch is decided by the Case
+// pins alone.
+{
+  const { caseSwitch, retargetCase } = await import('../src/ui/browse-retarget.ts');
+  const { calculationRetarget } = await import('../src/app/browse-wiring.ts');
+  const { calculationRef } = await import('../src/calc/model.ts');
+  const LOAD = 'Load (MWh)';
+  const GEN = 'Generation (MWh)';
+  const calcA = { id: 'calc-1', name: 'Net load', unit: 'MWh' };
+  const calcB = { id: 'calc-2', name: 'Price', unit: '$/MWh' };
+  const kinds = {
+    area: areaRetarget(
+      ['a', 'b'].map((caseId) => ({
+        caseId,
+        slotKey: 'area',
+        data: areaTable(['AREA_AV'], [LOAD, GEN], () => 1),
+      })),
+      (variable, data) => combinesAcrossAreas(variable, [data]),
+    ),
+    calculation: calculationRetarget([calcA, calcB]),
+  };
+  const cases = [
+    { id: 'a', name: 'Base', label: 'Base' },
+    { id: 'b', name: 'Alt', label: 'Alt' },
+  ];
+  const av = withRowId({
+    kind: 'area',
+    caseId: 'a',
+    slotKey: 'area',
+    entity: 'AREA_AV',
+    variable: LOAD,
+    unit: 'MWh',
+    axisIndex: 0,
+  });
+  const refA = calculationRef(calcA, 0, false);
+  const refB = calculationRef(calcB, 1, false);
+  const entries = [
+    { ref: av, color: '#a' },
+    { ref: refA, color: '#b' },
+    { ref: refB, color: '#c' },
+  ];
+
+  // Pin A moved to B's unit would land on B's row without the guard.
+  const toPrice = retargetVariable(entries, calcB.unit, kinds);
+  assert.equal(toPrice[1], entries[1], 'Calculation A is the same object');
+  assert.equal(toPrice[2], entries[2], 'Calculation B is the same object');
+  const toAlt = retargetCase(entries, 'b', cases, kinds);
+  assert.equal(toAlt[1], entries[1]);
+  assert.equal(toAlt[2], entries[2]);
+  assert.equal(
+    retargetCase(entries, '', [{ id: '', name: 'x', label: 'x' }], kinds)[1],
+    entries[1],
+  );
+
+  // The Case pin alone decides the Variable header.
+  const shown = variableSwitch([av, refA, refB], kinds);
+  assert.equal(shown.variable, LOAD);
+  assert.equal(shown.refusal, undefined);
+  assert.ok(shown.variables.includes(GEN), 'the Case pin can still move');
+  assert.notEqual(shown.variable, '', 'not Mixed');
+  assert.equal(shown.leftOut, 2);
+  assert.equal(caseSwitch([av, refA, refB], kinds, cases).leftOut, 2);
+
+  // A Calculation's % pin and own-unit pin switched into one id merge.
+  const puA = calculationRef(calcA, 0, true);
+  const merged = retargetPercent(
+    [
+      { ref: refA, color: '#first' },
+      { ref: puA, color: '#second' },
+    ],
+    true,
+    kinds,
+  );
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].ref.id, puA.id);
+  assert.equal(merged[0].color, '#first');
+  ok(
+    'two Calculations never move onto each other, the Variable header ignores them and their p.u. pins merge',
   );
 }

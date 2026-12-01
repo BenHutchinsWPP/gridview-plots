@@ -20,6 +20,9 @@ const { buildManifest, casesFromManifest, BUNDLE_VERSION } =
 const { migrateManifest } = await import('../src/storage/legacy.ts');
 const { CaseStore, caseLabel, rowsOfKind, slotKey } = await import('../src/model/case-model.ts');
 const { restorePins, rowIdOf } = await import('../src/ui/browse-model.ts');
+const { createCalculationStore, calculationRef } = await import('../src/calc/model.ts');
+const { saveCalculations, restoreCalculations } = await import('../src/calc/envelope.ts');
+const { parseFormula } = await import('../src/calc/expr.ts');
 const { resolveDraws } = await import('../src/app/draw.ts');
 const { createSeriesPool } = await import('../src/series/pool.ts');
 const { buildInterfaceTab } = await import('../src/tables/interface/ui/browse.ts');
@@ -1332,6 +1335,220 @@ check('a bundle saved with id-keyed selections still restores its pins', () => {
     assert.ok(inScope.has(pin.ref.id), `${pin.ref.id} is rebuilt, not spliced`);
   }
   assert.equal(drawPins(store, pins).length, 3, 'and every one draws');
+});
+
+// ---------------------------------------- Calculations against the bundle
+
+const KINDS = ['area', 'bus', 'generator', 'interface'];
+const areaOperand = (caseId, extra) => ({
+  caseId,
+  caseName: 'Base Case',
+  kind: 'area',
+  slotKey: 'area ',
+  variable: 'Load (MWh)',
+  unit: 'MWh',
+  entity: 'AREA01',
+  ...extra,
+});
+
+/** Two chained Calculations, one with a group operand, on `case-1`. */
+function calcStudy(caseId = 'case-1') {
+  const store = createCalculationStore();
+  const first = store.add({
+    name: 'Zone ratio',
+    unit: '',
+    temporal: 'MEAN',
+    operands: [
+      { series: areaOperand(caseId) },
+      {
+        series: areaOperand(caseId, {
+          entity: 'Zone 1',
+          label: 'Zone 1',
+          groupBy: 'Group',
+          groupValue: 'Zone 1',
+        }),
+      },
+    ],
+    formula: parseFormula('x1 / x2', 2).tree,
+  });
+  const second = store.add({
+    name: 'Twice',
+    unit: '',
+    temporal: 'MEAN',
+    operands: [{ calculation: first.id }],
+    formula: parseFormula('2 * x1', 1).tree,
+  });
+  return { store, first, second };
+}
+
+/** The same study as a manifest fragment, written out by hand. */
+const EXPECTED_CALCULATIONS = [
+  {
+    name: 'Zone ratio',
+    unit: '',
+    temporal: 'MEAN',
+    operands: [
+      {
+        case: 0,
+        caseName: 'Base Case',
+        kind: 'area',
+        slotKey: 'area ',
+        variable: 'Load (MWh)',
+        unit: 'MWh',
+        entity: 'AREA01',
+      },
+      {
+        case: 0,
+        caseName: 'Base Case',
+        kind: 'area',
+        slotKey: 'area ',
+        variable: 'Load (MWh)',
+        unit: 'MWh',
+        entity: 'Zone 1',
+        label: 'Zone 1',
+        groupBy: 'Group',
+        groupValue: 'Zone 1',
+      },
+    ],
+    formula: { v: 1, tree: { op: '/', a: { x: 1 }, b: { x: 2 } } },
+  },
+  {
+    name: 'Twice',
+    unit: '',
+    temporal: 'MEAN',
+    operands: [{ calculation: 0 }],
+    formula: { v: 1, tree: { op: '*', a: { n: 2 }, b: { x: 1 } } },
+  },
+];
+
+function calcRoundTrip(extra = {}, entries = undefined) {
+  const { store, first, second } = calcStudy();
+  const saved = saveCalculations(store.list(), ['case-1']);
+  const caseRef = pinsOn('case-1');
+  const selections = [
+    caseRef[0],
+    { ref: calculationRef(second, 1, false), color: '#00000a' },
+    caseRef[1],
+    { ref: calculationRef(first, 0, true), color: '#00000b' },
+  ];
+  const { manifest, cubes } = buildManifest([studyCase()], {
+    groupings: GROUPINGS_CSV,
+    selections,
+    calculations: {
+      entries: entries ?? saved.entries,
+      calcIds: store.list().map((calc) => calc.id),
+      warnings: saved.warnings,
+    },
+  });
+  const wire = JSON.parse(JSON.stringify({ ...manifest, ...extra }));
+  return { wire, bundle: restoreBundle(wire, toCaseBlocks(wire, cubes)) };
+}
+
+check('a bundle writes Calculations by index, matching a hand-written fragment', () => {
+  const { wire } = calcRoundTrip();
+  assert.deepEqual(wire.calculations, EXPECTED_CALCULATIONS);
+  assert.ok(!JSON.stringify(wire.calculations).includes('case-1'), 'no live Case id');
+  assert.ok(!JSON.stringify(wire.calculations).includes('calc-'), 'no live Calculation id');
+  assert.deepEqual(
+    wire.pins.map((pin) => pin.color),
+    ['#000000', '#00000a', '#000001', '#00000b'],
+  );
+  assert.deepEqual(wire.pins[1], { calculation: 1, color: '#00000a' });
+  assert.deepEqual(wire.pins[3], { calculation: 0, perUnit: true, color: '#00000b' });
+  assert.equal(wire.pins[0].case, 0);
+  assert.equal(wire.version, BUNDLE_VERSION, 'no version bump');
+});
+
+check('Calculations restore chained on the remapped Cases, with their pins in order', () => {
+  const { wire, bundle } = calcRoundTrip();
+  assert.deepEqual(bundle.warnings, []);
+  assert.equal(bundle.calculations.length, 2);
+  const store = new CaseStore();
+  store.createCase('SAMPLE_other');
+  const made = adopt(store, bundle.restoredCases);
+  assert.notEqual(made[0].id, 'case-1', 'the restore minted a fresh id');
+  const calcStore = createCalculationStore();
+  const restored = restoreCalculations(bundle.calculations, made, calcStore, KINDS);
+  assert.deepEqual(restored.warnings, []);
+  const [first, second] = calcStore.list();
+  assert.equal(first.operands[0].series.caseId, made[0].id);
+  assert.equal(first.operands[1].series.caseId, made[0].id);
+  assert.equal(first.operands[1].series.groupValue, 'Zone 1');
+  assert.equal(first.operands[1].series.members, undefined, 'a group operand carries no members');
+  assert.deepEqual(second.operands, [{ calculation: first.id }]);
+  assert.deepEqual(first.formula, EXPECTED_CALCULATIONS[0].formula.tree);
+  assert.deepEqual(second.formula, EXPECTED_CALCULATIONS[1].formula.tree);
+  const pins = restorePins(wire.pins, made, (i, pu) => {
+    const calc = calcStore.list()[i];
+    return calc && calculationRef(calc, i, pu);
+  });
+  assert.deepEqual(
+    pins.map((pin) => pin.color),
+    ['#000000', '#00000a', '#000001', '#00000b'],
+  );
+  assert.deepEqual(pins.map((pin) => pin.ref.id).slice(1, 2), [`calculation ${second.id}`]);
+  assert.equal(pins[3].ref.id, `calculation ${first.id} | p.u.`);
+  assert.equal(pins[3].ref.perUnit, true);
+  assert.equal(pins[0].ref.caseId, made[0].id);
+});
+
+check('a manifest with no calculations restores none and says nothing', () => {
+  const { bundle } = roundTrip([studyCase()], GROUPINGS_CSV);
+  assert.deepEqual(bundle.calculations, []);
+  assert.deepEqual(bundle.warnings, []);
+  const { wire } = roundTrip([studyCase()], GROUPINGS_CSV);
+  assert.equal('calculations' in wire, false, 'and writes no empty key');
+});
+
+check('an unreadable entry keeps its index: the pin after it lands, and a warning is said', () => {
+  const entries = [
+    { name: 'From a newer build', operands: '?', formula: { v: 9, tree: {} } },
+    EXPECTED_CALCULATIONS[1],
+  ];
+  const { wire, bundle } = calcRoundTrip({}, entries);
+  assert.equal(bundle.calculations.length, 2);
+  assert.ok(bundle.calculations[0].problem);
+  assert.equal(bundle.calculations[1].problem, undefined);
+  assert.equal(bundle.warnings.length, 1);
+  assert.match(bundle.warnings[0], /^Calculation “From a newer build” could not be read: /);
+  const store = new CaseStore();
+  const made = adopt(store, bundle.restoredCases);
+  const calcStore = createCalculationStore();
+  restoreCalculations(bundle.calculations, made, calcStore, KINDS);
+  const pins = restorePins(wire.pins, made, (i, pu) => {
+    const calc = calcStore.list()[i];
+    return calc && calculationRef(calc, i, pu);
+  });
+  assert.ok(
+    pins.some((pin) => pin.ref.id === 'calculation calc-2'),
+    'the pin on entry 2 lands',
+  );
+  assert.equal(pins.length, 4, 'and the pin on entry 1 does too');
+});
+
+check('an operand with case -1 restores broken, keeping its Case name', () => {
+  const entries = [
+    {
+      ...EXPECTED_CALCULATIONS[0],
+      operands: EXPECTED_CALCULATIONS[0].operands.map((one) => ({ ...one, case: -1 })),
+    },
+  ];
+  const { bundle } = calcRoundTrip({}, entries);
+  assert.deepEqual(bundle.warnings, []);
+  const store = new CaseStore();
+  const made = adopt(store, bundle.restoredCases);
+  const calcStore = createCalculationStore();
+  restoreCalculations(bundle.calculations, made, calcStore, KINDS);
+  const op = calcStore.list()[0].operands[0].series;
+  assert.equal(op.caseId, '');
+  assert.equal(op.caseName, 'Base Case');
+});
+
+check('a manifest whose calculations is not a list restores none, with a warning', () => {
+  const { bundle } = calcRoundTrip({ calculations: 'x' });
+  assert.deepEqual(bundle.calculations, []);
+  assert.equal(bundle.warnings.length, 1);
+  assert.equal(bundle.pins.length, 4, 'the pins are still carried');
 });
 
 // ------------------------------------ per-Case limits against the bundle

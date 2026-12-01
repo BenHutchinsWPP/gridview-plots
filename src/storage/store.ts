@@ -15,6 +15,7 @@ import { readSavedInterfaceGroups, type SavedInterfaceGroups } from '../tables/i
 import { deserializeLookup } from '../lookups/envelope';
 import { deserializeLimits, readCaseLimits } from '../limits/envelope';
 import type { LimitTable } from '../limits/types';
+import { readSavedCalculations, type ReadCalculation } from '../calc/envelope';
 import { readSavedInventory, type SavedInventory } from '../inventory/store';
 import type { LookupTable, LookupVariant } from '../lookups/types';
 import type { Case, RestoredCase } from '../model/case-model';
@@ -272,6 +273,9 @@ export interface RestoredBundle {
    * `Inventory.restore` against the Cases the restore made). Rebuilt from the
    * rest of the bundle when it carries none (`reconstructInventory`). */
   inventory: SavedInventory;
+  /** Every Calculation the bundle carried, in manifest order; an entry this
+   * build could not read keeps its place with a `problem`. */
+  calculations: readonly ReadCalculation[];
   /** Table kinds this build has no reader for, named as dropped. */
   warnings: string[];
 }
@@ -368,8 +372,10 @@ export function restoreBundle(
       : [];
   const inventory =
     saved ?? reconstructInventory(manifest, cases, { lookups, limits: { shared, ...caseLimits } });
+  const calculations = readSavedCalculations(manifest.calculations);
   return {
     restoredCases: cases,
+    calculations: calculations.entries,
     inventory,
     limits: { shared, ...caseLimits },
     groupings: manifest.groupings ?? null,
@@ -399,6 +405,7 @@ export function restoreBundle(
       ...busGroupsWarnings,
       ...interfaceGroupsWarnings,
       ...inventoryWarnings,
+      ...calculations.warnings,
     ],
   };
 }

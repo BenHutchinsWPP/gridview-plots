@@ -71,7 +71,7 @@ export function identityOf(value: object): number {
 }
 
 /** The hour filters as a stable string, for the rebuild signature. */
-function filtersKey(filters: Filters): string {
+export function filtersKey(filters: Filters): string {
   const part = (set: ReadonlySet<number | string> | null): string =>
     set === null ? '*' : [...set].map(String).sort().join('+');
   return [

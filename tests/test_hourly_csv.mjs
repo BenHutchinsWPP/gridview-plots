@@ -48,6 +48,7 @@ const {
 } = await import('../src/ui/hourly-csv.ts');
 const { exportHourly } = await import('../src/app/hourly-export.ts');
 const { YEAR_SLOT_HOURS: H } = await import('../src/model/calendar.ts');
+const { NO_YEAR } = await import('../src/app/boxes.ts');
 
 let checks = 0;
 function ok(label) {
@@ -175,6 +176,12 @@ function series(subject, values, extra = {}) {
 
 /** The fake host's Case years: `c1` is a leap year unless a test says. */
 const YEARS = { c1: 2024, c2: 2025, c4: 2025, c5: 2036 };
+/** A Calculation's years by its id, as the root reads them off its result. */
+const CALC_SPANS = {
+  'calc-3y': { firstYear: 2035, numYears: 3 },
+  'calc-1y': { firstYear: 2024, numYears: 1 },
+  'calc-1y-b': { firstYear: 2024, numYears: 1 },
+};
 /** Cases spanning several years. */
 const SPANS = { c3: { firstYear: 2035, numYears: 3 } };
 
@@ -216,7 +223,12 @@ async function run(
         log.push('resolve');
         return byId.get(ref.id) ?? null;
       },
-      spanOfCase: (caseId) => SPANS[caseId] ?? { firstYear: YEARS[caseId], numYears: 1 },
+      spanOfRow: (ref) =>
+        ref.kind === 'calculation'
+          ? (CALC_SPANS[ref.entity] ?? { firstYear: NO_YEAR, numYears: 1 })
+          : (SPANS[ref.caseId] ?? { firstYear: YEARS[ref.caseId], numYears: 1 }),
+      caseLabel: () => 'a Case no longer loaded',
+      caseNames: new Map(),
       progress: (message) => log.push(`busy:${message}`),
       nextFrame: async () => log.push('frame'),
       confirm: async (bytes) => {
@@ -647,6 +659,117 @@ function threeYears(level) {
   );
   await assert.rejects(run('wide', many), /at most 16,380 columns.*take the long layout/);
   ok('wide refuses more series-year columns than Excel holds');
+}
+
+// ------------------------------------------------------------ Calculations
+
+/** A Calculation's resolved line, with the facets the draw arm builds: no
+ * Case, its name as the subject, its unit as the unit. */
+function calcSeries(id, name, unit, values, extra = {}) {
+  return {
+    name,
+    unit,
+    values,
+    warnings: [],
+    facets: { caseLabel: '', kind: 'calculation', variable: unit, unit, subject: name },
+    ref: {
+      id,
+      kind: 'calculation',
+      caseId: '',
+      slotKey: `calculation ${id}`,
+      entity: id,
+      label: name,
+      variable: unit,
+      unit,
+      ...extra,
+    },
+  };
+}
+
+{
+  // A three-year Calculation: its columns end in its result's years.
+  const threeYearsCalc = threeYears(5);
+  const wide = await run('wide', [calcSeries('calc-3y', 'Hydro CF', '%', threeYearsCalc)]);
+  const rows = body(wide.text);
+  assert.equal(
+    rows[0],
+    'Month,Day,HE,HourOfYear,Hydro CF [%] 2035,Hydro CF [%] 2036,Hydro CF [%] 2037',
+  );
+  assert.equal(rows[1 + 1416], 'Feb,29,1,1416,,6,');
+  assert.ok(
+    header(wide.text).includes(
+      '# Every series: Kind: Calculation | Case: none | Group-by: none | Filters: none | Variable: % | Unit: % | Divisor: none | Years: 2035–2037',
+    ),
+    header(wide.text).join('\n'),
+  );
+  assert.ok(!wide.text.includes('no longer loaded'));
+  const long = await run('long', [calcSeries('calc-3y', 'Hydro CF', '%', threeYearsCalc)]);
+  const data = body(long.text);
+  assert.equal(data[0], 'Series,Year,Month,Day,HE,HourOfYear,Value');
+  assert.equal(data.length - 1, 26_304);
+  assert.ok(data.includes('Hydro CF [%],2036,Feb,29,1,1416,6'));
+  ok('a Calculation over three years names its columns and rows by year');
+}
+
+{
+  // A one-year Calculation beside a Case series of the same year writes the
+  // one-year layout, its key line saying no Case.
+  const feb29 = (hour) => hour >= 1416 && hour < 1440;
+  const resolved = [
+    series('ALDER', plane(10)),
+    calcSeries('calc-1y', 'Hydro CF', '%', plane(1, feb29)),
+    calcSeries('calc-1y-b', 'Ratio', '', plane(2, feb29)),
+  ];
+  const wide = await run('wide', resolved, { descriptor: ['# Cases: Case 1'] });
+  const rows = body(wide.text);
+  assert.equal(
+    rows[0],
+    'Month,Day,HE,HourOfYear,Case 1 · Generator · Generation (MW) · ALDER [MW],Calculation · % · Hydro CF [%],Calculation · Ratio []',
+  );
+  assert.equal(rows[1 + 1416], 'Feb,29,1,1416,187,,');
+  const hydro = await run('wide', resolved.slice(1, 2), { descriptor: [] });
+  assert.equal(body(hydro.text)[0], 'Month,Day,HE,HourOfYear,Hydro CF [%]');
+  const ratio = await run('wide', resolved.slice(2), { descriptor: [] });
+  assert.equal(body(ratio.text)[0], 'Month,Day,HE,HourOfYear,Ratio []');
+  assert.ok(!/Years: |,Year,/.test(wide.text));
+  assert.ok(
+    header(wide.text).includes(
+      '# Series: Calculation · % · Hydro CF [%] | Kind: Calculation | Case: none | Subject: Hydro CF | Group-by: none | Filters: none | Variable: % | Unit: % | Divisor: none',
+    ),
+    header(wide.text).join('\n'),
+  );
+  const long = await run('long', resolved, { descriptor: ['# Cases: Case 1'] });
+  const data = body(long.text);
+  assert.equal(data[0], 'Series,Month,Day,HE,HourOfYear,Value');
+  assert.equal(data.length - 1, 3 * H, 'Feb 29 rows kept, blank for a Calculation');
+  assert.ok(data.includes('Calculation · Ratio [],Feb,29,1,1416,'));
+  ok('a one-year Calculation keeps the one-year layout; Case reads none; unit "" reads []');
+}
+
+{
+  // A Calculation ref whose Calculation is gone names no Case.
+  const gone = calcSeries('calc-1y', 'Hydro CF', '%', null);
+  const refs = [{ ...gone.ref }];
+  for (const layout of ['wide', 'long']) {
+    const parts = await exportHourly(
+      {
+        resolve: () => null,
+        spanOfRow: () => ({ firstYear: NO_YEAR, numYears: 1 }),
+        caseLabel: () => 'a Case no longer loaded',
+        caseNames: new Map(),
+        progress: () => {},
+        nextFrame: async () => {},
+        confirm: async () => true,
+      },
+      { layout, refs, descriptor: [], notes: [] },
+    );
+    const text = parts.join('');
+    assert.ok(!text.includes('a Case no longer loaded'), `${layout}: ${text.slice(0, 600)}`);
+    assert.ok(text.includes('Case: none'), layout);
+    assert.ok(text.includes('its Calculation was deleted'), layout);
+    assert.ok(!text.includes('its table is no longer loaded'), layout);
+  }
+  ok('a Calculation that resolves to nothing names no Case that is no longer loaded');
 }
 
 console.log(`\n${checks} checks passed.`);

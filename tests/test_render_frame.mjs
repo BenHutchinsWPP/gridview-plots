@@ -47,7 +47,7 @@ const QUERY = Object.freeze({
 });
 
 /** A resolved line: one value per hour, `n` of them kept. */
-function line(rowId, { warnings = [], n = H, caseId = 'c1' } = {}) {
+function line(rowId, { warnings = [], n = H, caseId = 'c1', span } = {}) {
   const values = new Float32Array(H).fill(Number.NaN);
   values.fill(1, 0, n);
   const q = { min: 1, p25: 1, p50: 1, p75: 1, max: 1 };
@@ -64,6 +64,7 @@ function line(rowId, { warnings = [], n = H, caseId = 'c1' } = {}) {
     allZero: false,
     rowId,
     spec: { caseId },
+    ...(span ? { span } : {}),
   };
 }
 
@@ -279,6 +280,140 @@ function frameOf(over = {}) {
     'no Case loaded: the non-leap year a yearless series takes',
   );
   ok('the status counts hours out of the real hours of the Cases drawn');
+}
+{
+  // A line whose span skips Feb 29 counts a leap year as 8,760, and is one
+  // span in the max beside a Case line, never a sum.
+  const skipping = { firstYear: 2036, numYears: 1, skipsLeapDay: true };
+  const status = (caseIds, spanOfCase, n) =>
+    frameOf({
+      drawn: source('drawn', [], (draws) =>
+        draws.map((one, i) =>
+          line(one.ref.id, {
+            caseId: caseIds[i],
+            n,
+            ...(caseIds[i] === 'calc' ? { span: skipping } : {}),
+          }),
+        ),
+      ),
+      draws: caseIds.map((id, i) => draw(`p${i}`)),
+      pinnedIds: caseIds.map((id, i) => `p${i}`),
+      spanOfCase,
+    }).frame.status.split(' · ')[0];
+  const cases = (caseId) =>
+    caseId === 'leap' || caseId === 'calc'
+      ? { firstYear: 2036, numYears: 1 }
+      : { firstYear: 2035, numYears: 1 };
+  // 'calc' names a non-skipping 2036 Case, so only the line's own span reads 8,760.
+  assert.equal(status(['calc'], cases, 8760), '8,760 of 8,760 h');
+  assert.equal(status(['calc', 'leap'], cases, 8760), '8,760 of 8,784 h');
+  assert.equal(status(['calc', 'c1'], cases, 8760), '8,760 of 8,760 h');
+  assert.equal(status(['calc', 'leap'], cases, 8784), '8,784 of 8,784 h');
+  ok('a line that skips Feb 29 counts 8,760, and the max stays a max');
+}
+
+// ------------------------------------------------ a Calculation draw
+{
+  // The app's own draw over a fixed Calculation result, through the frame:
+  // named by its Calculation, spanning its own years (a leap year of 8,760
+  // hours), and gone with its Calculation.
+  const { lineSourceOf } = await import('../src/app/render-frame.ts');
+  const { resolveDraw } = await import('../src/app/draw.ts');
+  const { createSeriesPool } = await import('../src/series/pool.ts');
+  const plane = new Float32Array(H).fill(5);
+  plane.fill(Number.NaN, 59 * 24, 60 * 24);
+  const calc = { id: 'calc-1', name: 'Hydro CF', unit: 'MW', rev: 1, operands: [], formula: null };
+  const result = {
+    ok: true,
+    key: 'k',
+    plane,
+    span: { firstYear: 2036, numYears: 1 },
+    unit: 'MW',
+    evaluation: { valued: 8760, blanks: [] },
+    operandSpans: [],
+    warnings: [],
+  };
+  let live = true;
+  const context = {
+    filters: FILTERS,
+    caseLabel: () => 'unused',
+    caseNames: { nameOf: () => undefined, labelOfName: (name) => name },
+    areaCases: () => [],
+    interfaceRows: () => [],
+    busRows: () => [],
+    generatorRows: () => [],
+    busNames: () => new Map(),
+    busKv: () => null,
+    interfaceRange: () => ({}),
+    calculation: (id) => (live && id === 'calc-1' ? { calc, result } : undefined),
+    lines: createSeriesPool(),
+  };
+  const ref = {
+    id: 'calculation calc-1',
+    kind: 'calculation',
+    caseId: '',
+    slotKey: 'calculation calc-1',
+    entity: 'calc-1',
+    label: 'Hydro CF',
+    variable: 'MW',
+    unit: 'MW',
+    axisIndex: 0,
+  };
+  const draws = [{ ref, color: '#123456', dashed: false }];
+  const frameOver = () =>
+    frameOf({
+      drawn: lineSourceOf(context),
+      draws,
+      pinnedIds: [ref.id],
+      spanOfCase: () => ({ firstYear: 2031, numYears: 1 }),
+    }).frame;
+  const frame = frameOver();
+  assert.equal(frame.series.length, 1);
+  assert.match(frame.series[0].name, /Hydro CF/);
+  assert.deepEqual(frame.charts.spanOf(frame.series[0]), {
+    firstYear: 2036,
+    numYears: 1,
+    skipsLeapDay: true,
+  });
+  assert.equal(frame.status.split(' · ')[0], '8,760 of 8,760 h');
+  // A refused "% of range" line still reports a percent, as an ok one does.
+  const refusedContext = {
+    ...context,
+    calculation: () => ({
+      calc,
+      result: { ok: false, key: 'k', refusal: 'Cannot be drawn.', brokenHere: [] },
+    }),
+  };
+  const refusedLine = resolveDraw(refusedContext, {
+    ref: { ...ref, id: `${ref.id} | p.u.`, perUnit: true, unit: '%' },
+    color: '#000000',
+    dashed: false,
+  });
+  assert.equal(refusedLine.values, null);
+  assert.equal(refusedLine.unit, '%');
+  live = false;
+  assert.equal(frameOver().series.length, 0, 'a removed Calculation drops its line');
+  live = true;
+  for (const kind of ['constructor', 'toString', '__proto__']) {
+    assert.equal(
+      resolveDraw(context, { ref: { ...ref, kind }, color: '#000000', dashed: false }),
+      null,
+      `a saved kind of ${kind} draws nothing`,
+    );
+  }
+  ok(
+    'a Calculation draw is named, spanned and counted as its own years, and a prototype kind is null',
+  );
+}
+
+{
+  // The operand context's pool is its own and a scratch one: resolving an
+  // operand into a drawn pool would overwrite a drawn line's buffers.
+  const code = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  const made = code.match(/const operandContext = drawContextOf\(([^;]*)\);/s);
+  assert.ok(made, 'the root builds an operand context');
+  assert.match(made[1], /createScratchPool\(\)/, 'over a scratch pool of its own');
+  ok('operands resolve into a scratch pool, never a drawn one');
 }
 
 // ------------------------------------------------ the browse signature

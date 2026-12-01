@@ -127,3 +127,25 @@ Selected tab each time and writes screenshots to `$W`.
 To inspect a saved bundle's manifest, `manifestOf(path)` reads it. Bytes 0–3
 are `GVMB`, bytes 4–7 are the little-endian manifest length, and the
 manifest JSON follows.
+
+## Calculations
+
+- `newCalculation(page, { name, unit, picks, formula })` opens New calculation
+  on the Calculations tab, adds each pick as x1, x2, … and saves. A pick is
+  `{ case, table, object, variable }` (the browser's four columns, matched by
+  their exact text, e.g. `Generator`, `Energy (MWh)`) or `{ calculation }`
+  (the Calculations table, then that name). `unit` is the Unit list's text,
+  `ratio, no unit` for `''`; text the list lacks is typed as a custom unit.
+- `calculationRows(page)` reads the Calculations tab: Name, Unit, Formula,
+  Years, Average, Check, whether the row is ticked, and its action buttons.
+  Read pinned Calculations from `selectedRows` as for any pin (Case reads
+  `Calculation`).
+- The editor's browser is the left column. Under the formula, `.calc-check-line`
+  is the one-line status; "Formula examples" (the `?`) opens `.calc-help`, and
+  "Check my math" opens `.calc-check`, a Tabulator like the drawer's
+  (`.calc-check-grid .tabulator-row`): virtual rows, so scroll before counting;
+  a click on a row works it in `.calc-check-worked`.
+- A Calculation's Delete refusal is on `#browse-notes`. The hourly download is
+  `#browse-download` then `[data-download=wide]`, caught as a download.
+- `GV_WORK="$W" node example-calculations.mjs` runs the whole feature and
+  exits 1 when a check fails.

@@ -37,9 +37,16 @@ function csvCell(value: string | number | null): string {
 }
 
 /** Distinct values of `read` over the exported rows, or `fallback`. */
-function distinctFrom(order: Int32Array, read: (row: number) => string, fallback: string): string {
+function distinctFrom(
+  order: Int32Array,
+  read: (row: number) => string | undefined,
+  fallback: string,
+): string {
   const seen = new Set<string>();
-  for (let i = 0; i < order.length; i++) seen.add(read(order[i]));
+  for (let i = 0; i < order.length; i++) {
+    const text = read(order[i]);
+    if (text !== undefined) seen.add(text);
+  }
   if (seen.size === 0) return fallback;
   return [...seen].join(', ');
 }
@@ -56,8 +63,13 @@ export function browseDescriptor(tab: BrowseTab, view: ViewState, meta: BrowseCs
   const byKey = new Map(visibleColumns(tab, view).map((column) => [column.key, column]));
 
   const descriptor: string[] = [
-    `# Cases: ${distinctFrom(order, (row) => meta.caseLabel(tab.rows[row].caseId), '(none)')}`,
-    `# Variable: ${distinctFrom(order, (row) => tab.rows[row].variable, meta.variable)}`,
+    `# Cases: ${distinctFrom(
+      order,
+      // A Calculation is in no Case; its empty id would read as one no longer loaded.
+      (row) => (tab.rows[row].caseId === '' ? undefined : meta.caseLabel(tab.rows[row].caseId)),
+      '(none)',
+    )}`,
+    `# Variable: ${distinctFrom(order, (row) => tab.rows[row].variable || undefined, meta.variable)}`,
     `# Hours: ${meta.hourFilter}`,
   ];
 

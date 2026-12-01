@@ -18,7 +18,7 @@ import {
   SLOT_MONTH_STARTS,
   YEAR_SLOT_DAYS,
   YEAR_SLOT_HOURS,
-  realHours,
+  yearHours,
 } from '../../model/calendar';
 import { clip, formatNumber, hourLabel } from '../chart-format';
 import {
@@ -571,7 +571,10 @@ export function createHeatmapAdapter(host: PaneHost): PaneAdapter {
         // The real hours of the years drawn, not of every year the Case spans.
         const counted =
           named.length === years.length
-            ? named.reduce((sum, year) => sum + realHours(year, 1), 0)
+            ? named.reduce(
+                (sum, year) => sum + yearHours(year, painted.facets?.years?.skipsLeapDay === true),
+                0,
+              )
             : shot.capture.realHours * years.length;
         return {
           ...shot,

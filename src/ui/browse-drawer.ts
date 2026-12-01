@@ -29,7 +29,7 @@ import { createBrowsePopovers } from './browse-popovers';
 import { createBrowseDetent, type Detent } from './browse-detent';
 import { createBrowseTable } from './browse-table';
 import { createSlicerPane } from './browse-slicers';
-import { subjectLabel } from '../series/label';
+import { isCalculationRef } from '../calc/ids';
 import { PERCENT } from '../series/range';
 import type { CaseSwitch, PercentSwitch, VariableSwitch } from './browse-retarget';
 import {
@@ -51,10 +51,12 @@ import {
   keptRowKeys,
   sameFilters,
   tabIndex,
-  rowSubject,
+  selectedCaseCell,
+  selectedEntityCell,
   statValue,
   viewChips,
   visibleRows,
+  noticeShown,
   withoutEmptyRows,
   type BrowseColumn,
   type BrowseRowRef,
@@ -117,9 +119,9 @@ export interface BrowseDrawerState {
   /** A Case's label (`caseLabel` in src/model/case-model.ts), for the
    * Selected tab and the CSV descriptor, which list pins from every Case. */
   readonly caseLabel: (caseId: string) => string;
-  /** A Case's years, so the download menu counts wide's columns as the
-   * export does: one per series and year. */
-  readonly spanOfCase: (caseId: string) => YearSpan;
+  /** A row's years (a Calculation's are its result's), so the download menu
+   * counts wide's columns as the export does: one per series and year. */
+  readonly spanOfRow: (ref: BrowseRowRef) => YearSpan;
   /** The Selected tab's Variable dropdown. A function, since only the
    * Selected tab reads it and every preview renders. */
   readonly selectedVariable: () => VariableSwitch;
@@ -168,6 +170,8 @@ export interface BrowseDrawerHandlers {
    * different set than the analyst saw.
    */
   onAction?(tabId: string, actionId: string, shown: readonly BrowseRowRef[]): void;
+  /** A button in one row's actions cell (`BrowseTab.rowActions`). */
+  onRowAction?(tabId: string, actionId: string, ref: BrowseRowRef): void;
   /**
    * An hourly download was picked, with the rows the tab is SHOWING in sort
    * order, its descriptor lines and its notes, all captured at the click like
@@ -189,6 +193,10 @@ export interface HourlyDownload {
 
 export interface BrowseDrawer {
   render(state: BrowseDrawerState): void;
+  /** A refusal for the notes line of one tab, until its OK, a tab change or
+   * a rebuild; null clears it. The text may name things a bundle supplied,
+   * so it is painted as text. */
+  showNotice(notice: { readonly tabId: string; readonly text: string } | null): void;
   /** The pinned series, for a caller that needs them outside a change event. */
   selection(): SelectionEntry[];
   /** Restore pinned rows from a saved selection. */
@@ -224,6 +232,10 @@ export interface BrowseDrawer {
 
 /** The Selected tab's id. It is not a kind, and no adapter may claim it. */
 const SELECTED = 'selected';
+
+/** Why a Calculation's Case and Variable cells are muted. */
+const CALC_NO_SWITCH =
+  'Its series pick their own Cases, so no Case or Variable switch. Edit it on the Calculations tab.';
 
 /**
  * `slicerMount` is the Slicers pane in the section's rail. The drawer owns
@@ -264,6 +276,8 @@ export function createBrowseDrawer(
   /** Sort and filters per tab, kept across tab switches. */
   const views = new Map<string, ViewState>();
   let activeId = '';
+  /** A refusal on one tab's notes line (`showNotice`). */
+  let notice: { readonly tabId: string; readonly text: string } | null = null;
   /** Each kind's entity id -> the tab it was last left on (entity or groups). */
   const tabModes = new Map<string, string>();
   /** The strip's active tab, for the notes line's reason the groups are off. */
@@ -276,7 +290,7 @@ export function createBrowseDrawer(
     variable: '',
     hourFilter: '',
     caseLabel: (caseId) => caseId,
-    spanOfCase: () => ({ firstYear: 0, numYears: 1 }),
+    spanOfRow: () => ({ firstYear: 0, numYears: 1 }),
     selectedVariable: () => ({ variables: [], variable: '' }),
     selectedPercent: () => ({ on: false, next: true }),
     selectedCase: () => ({ cases: [], caseId: '' }),
@@ -407,7 +421,7 @@ export function createBrowseDrawer(
   function openDownloadMenu(): void {
     const refs = shownRows()?.refs ?? [];
     const count = refs.length;
-    const columns = wideColumnCount(refs.map((ref) => ({ span: latest.spanOfCase(ref.caseId) })));
+    const columns = wideColumnCount(refs.map((ref) => ({ span: latest.spanOfRow(ref) })));
     const withheld = wideWithheld(columns);
     wideItem.disabled = count === 0 || withheld !== '';
     wideNote.textContent = withheld;
@@ -575,6 +589,8 @@ export function createBrowseDrawer(
       const first = tabs.find((tab) => tab.groupsOf === undefined);
       activeId = own?.id ?? first?.id ?? (selectedOpen ? SELECTED : '');
     }
+    // A tab left by the fallback above takes its notice with it.
+    if (notice && notice.tabId !== activeId) notice = null;
     const strip = stripTabs(tabs, activeId, tabModes);
     rememberModes(strip, tabModes);
     activeStrip = strip.find((entry) => entry.active);
@@ -590,6 +606,7 @@ export function createBrowseDrawer(
       button.addEventListener('click', () => {
         if (activeId === entry.id) return;
         popovers.closePopover();
+        notice = null;
         activeId = entry.id;
         handlers.onTabChange(entry.id);
       });
@@ -609,6 +626,7 @@ export function createBrowseDrawer(
         groupsButton.addEventListener('click', () => {
           popovers.closePopover();
           const destination = toggleDestination(entry) ?? entry.id;
+          notice = null;
           activeId = destination;
           handlers.onTabChange(destination);
         });
@@ -632,6 +650,7 @@ export function createBrowseDrawer(
     selected.addEventListener('click', () => {
       if (activeId === SELECTED) return;
       popovers.closePopover();
+      notice = null;
       activeId = SELECTED;
       handlers.onTabChange(SELECTED);
     });
@@ -698,32 +717,31 @@ export function createBrowseDrawer(
       label: string,
       read: (ref: BrowseRowRef) => string,
       category?: true,
+      /** A Calculation's cell here is set apart: it cannot be switched. */
+      calcMuted?: true,
     ): BrowseColumn => ({
       key: `selected.${label}`,
       label,
       kind: 'text',
       computed: false,
       ...(category ? { category } : {}),
+      ...(calcMuted
+        ? {
+            cellMuted: (row: number) => isCalculationRef(refs[row]),
+            cellTitle: (row: number) => (isCalculationRef(refs[row]) ? CALC_NO_SWITCH : undefined),
+          }
+        : {}),
       value: (row) => read(refs[row]),
     });
 
     const columns: BrowseColumn[] = [
-      text('Case', (ref) => latest.caseLabel(ref.caseId), true),
+      text('Case', (ref) => selectedCaseCell(ref, latest.caseLabel), true, true),
       text('Kind', (ref) => ref.kind, true),
       // The label where the kind has one (a bus id alone is unreadable), and
       // for a bucket the column that made it: `SOUTH` by Zone is not `SOUTH`
       // by Owner.
-      text('Entity', (ref) =>
-        subjectLabel({
-          caseLabel: latest.caseLabel(ref.caseId),
-          kind: ref.kind,
-          variable: ref.variable,
-          unit: ref.unit,
-          subject: rowSubject(ref, latest.caseLabel),
-          ...(ref.groupBy ? { groupBy: ref.groupBy } : {}),
-        }),
-      ),
-      text('Variable', (ref) => ref.variable),
+      text('Entity', (ref) => selectedEntityCell(ref, latest.caseLabel)),
+      text('Variable', (ref) => ref.variable, undefined, true),
       text('Unit', (ref) => ref.unit),
       {
         key: 'selected.drawn',
@@ -850,6 +868,11 @@ export function createBrowseDrawer(
           ],
           value: byCase.caseId,
           ...(byCase.refusal !== undefined ? { refusal: byCase.refusal } : {}),
+          ...(!row && byCase.leftOut
+            ? {
+                note: `leaves out ${byCase.leftOut} Calculation${byCase.leftOut === 1 ? '' : 's'}`,
+              }
+            : {}),
           title: byCase.refusal ?? `Switch ${whom} to this Case`,
           onChange: (caseId) => {
             if (caseId !== '') on.case(caseId);
@@ -936,7 +959,10 @@ export function createBrowseDrawer(
     return new Map(
       ['selected.Case', 'selected.Variable', 'selected.Unit'].map((key) => [
         key,
-        (row: number) => (refs[row] ? at(row).get(key) : undefined),
+        (row: number) =>
+          refs[row] && !(isCalculationRef(refs[row]) && key !== 'selected.Unit')
+            ? at(row).get(key)
+            : undefined,
       ]),
     );
   }
@@ -1023,6 +1049,7 @@ export function createBrowseDrawer(
     view: () => viewOf(activeId),
     setView: (next) => setView(activeId, next),
     toggleFilterPopover: popovers.toggleFilterPopover,
+    onRowAction: (actionId, ref) => handlers.onRowAction?.(activeId, actionId, ref),
     onSelectionChange: (pinned, previewed) => handlers.onSelectionChange(pinned, previewed),
   });
 
@@ -1048,6 +1075,7 @@ export function createBrowseDrawer(
       // first load unasked.
       variableField.hidden = true;
       perUnitToggle.hidden = true;
+      notesLine.classList.remove('browse-notice');
       notesLine.textContent = 'Nothing loaded yet. Drop a GridView export to browse it.';
       notesLine.hidden = false;
       actionsContainer.replaceChildren();
@@ -1060,9 +1088,9 @@ export function createBrowseDrawer(
     // The variables loaded for this kind. The Selected tab's switches sit
     // in its header instead.
     const onSelected = activeId === SELECTED;
-    variableField.hidden = onSelected;
     perUnitToggle.hidden = onSelected;
     const shown = shownVariables();
+    variableField.hidden = onSelected || shown.variables.length === 0;
     variableSelect.replaceChildren();
     for (const variable of shown.variables) {
       const option = document.createElement('option');
@@ -1090,9 +1118,23 @@ export function createBrowseDrawer(
     grid.paint(tab, view, visibleRows(tab, view));
 
     const notes = activeId === SELECTED ? tab.notes : withGroupsNote(activeStrip, tab.notes);
-    const hasNotes = notes.length > 0;
+    const showing = noticeShown(notice, activeId);
+    const hasNotes = notes.length > 0 || showing !== null;
     const hasActions = Boolean(tab.actions && tab.actions.length > 0);
-    notesLine.textContent = notes.join(' ');
+    notesLine.classList.toggle('browse-notice', showing !== null);
+    if (showing) {
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'btn browse-notice-ok';
+      ok.textContent = 'OK';
+      ok.addEventListener('click', () => {
+        notice = null;
+        draw();
+      });
+      notesLine.replaceChildren(document.createTextNode(showing.text), ok);
+    } else {
+      notesLine.textContent = notes.join(' ');
+    }
     notesLine.hidden = !hasNotes;
 
     actionsContainer.replaceChildren();
@@ -1146,10 +1188,15 @@ export function createBrowseDrawer(
     render(state) {
       if (state.signature !== latest.signature) {
         built.clear();
+        notice = null;
         // An open popover describes the old rows; close it on rebuild.
         popovers.closePopover();
       }
       latest = state;
+      draw();
+    },
+    showNotice(next) {
+      notice = next;
       draw();
     },
     selection: () => selection.list(),

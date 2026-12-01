@@ -1409,6 +1409,65 @@ ok('a bus figure key reads `number name kV`, and states no kV the BusList does n
   assert.deepEqual(drawn.facets.years, { firstYear: 2035, numYears: 1 });
 });
 
+/** One Calculation drawn through the app's own resolve over 2036, a leap
+ * year it skips Feb 29 of. */
+function calcDrawn() {
+  const plane = new Float32Array(H).fill(5);
+  plane.fill(NaN, FEB_29, FEB_29 + 24);
+  const calc = { id: 'calc-1', name: 'Hydro CF', unit: 'MW', rev: 1, operands: [], formula: null };
+  const result = {
+    ok: true,
+    key: 'k',
+    plane,
+    span: { firstYear: 2036, numYears: 1 },
+    unit: 'MW',
+    evaluation: { valued: 8760, blanks: [] },
+    operandSpans: [],
+    warnings: [],
+  };
+  const context = {
+    filters: {
+      years: null,
+      dates: null,
+      hoursOfDay: null,
+      daysOfWeek: null,
+      seasons: null,
+      tou: null,
+    },
+    caseLabel: () => 'unused',
+    areaCases: () => [],
+    interfaceRows: () => [],
+    busRows: () => [],
+    generatorRows: () => [],
+    busNames: () => new Map(),
+    busKv: () => null,
+    interfaceRange: () => ({}),
+    calculation: (id) => (id === 'calc-1' ? { calc, result } : undefined),
+    lines: createSeriesPool(),
+  };
+  const ref = {
+    id: 'calculation calc-1',
+    kind: 'calculation',
+    caseId: '',
+    slotKey: 'calculation calc-1',
+    entity: 'calc-1',
+    label: 'Hydro CF',
+    variable: 'MW',
+    unit: 'MW',
+    axisIndex: 0,
+  };
+  const [drawn] = resolveDraws(context, [{ ref, color: '#1f77b4', dashed: false }]);
+  return { ...drawn, values: drawn.values.slice() };
+}
+
+ok('a Calculation figure states a leap year as 8,760 hours, with no hours footnote', () => {
+  const drawn = calcDrawn();
+  assert.deepEqual(drawn.facets.years, { firstYear: 2036, numYears: 1, skipsLeapDay: true });
+  assert.equal(drawn.facets.kind, 'calculation');
+  const figure = build([drawn]);
+  assert.ok(!footnotes(figure).some((text) => /hours/.test(text)), footnotes(figure).join(' | '));
+});
+
 let passed = 0;
 
 // ------------------------------------------------------------ interval

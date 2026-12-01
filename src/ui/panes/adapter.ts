@@ -10,7 +10,7 @@
 // across seven adapters.
 
 import { NO_YEAR } from '../../app/boxes';
-import { YEAR_SLOT_HOURS, mostRealHours, realHours, type YearSpan } from '../../model/calendar';
+import { YEAR_SLOT_HOURS, mostRealHours, yearHours, type YearSpan } from '../../model/calendar';
 import type { DateSet } from '../../model/date-range';
 import type { FigureCapture, FigurePane } from '../../figure/build';
 import type { SeriesFacets } from '../../series/label';
@@ -247,7 +247,9 @@ export function yearsShown(
   const from = Math.max(first, facets.years.firstYear);
   const to = Math.min(last, facets.years.firstYear + facets.years.numYears - 1);
   const { years: _span, ...rest } = facets;
-  return to < from ? rest : { ...rest, years: { firstYear: from, numYears: to - from + 1 } };
+  return to < from
+    ? rest
+    : { ...rest, years: { ...facets.years, firstYear: from, numYears: to - from + 1 } };
 }
 
 /**
@@ -282,7 +284,7 @@ export function keptRealHours(
   if (!span || !keep) return null;
   let hours = 0;
   for (let year = span.firstYear; year < span.firstYear + span.numYears; year++) {
-    if (keep.has(year)) hours += realHours(year, 1);
+    if (keep.has(year)) hours += yearHours(year, span.skipsLeapDay === true);
   }
   return hours > 0 ? hours : null;
 }
@@ -309,15 +311,18 @@ function axisRealHours(
   spans: readonly YearSpan[],
   shown: [number, number] | null,
 ): number {
-  const years = new Set<number>();
+  // A year counts 8,760 only when every line covering it skips Feb 29.
+  const years = new Map<number, boolean>();
   for (const span of spans) {
+    const skips = span.skipsLeapDay === true;
     const first = hasYear(span.firstYear) ? span.firstYear : (axis.origin ?? NO_YEAR);
     for (let n = 0; n < span.numYears; n++) {
       const year = first + n;
-      if (!shown || (year >= shown[0] && year <= shown[1])) years.add(year);
+      if (!shown || (year >= shown[0] && year <= shown[1]))
+        years.set(year, (years.get(year) ?? true) && skips);
     }
   }
   let hours = 0;
-  for (const year of years) hours += realHours(year, 1);
+  for (const [year, skips] of years) hours += yearHours(year, skips);
   return hours;
 }

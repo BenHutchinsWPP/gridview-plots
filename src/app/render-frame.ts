@@ -97,6 +97,9 @@ export interface BrowseFreshness {
   generatorGroupsRev: number;
   busGroupsRev: number;
   interfaceGroupsRev: number;
+  /** The Calculation store's revision: moves on every add, replace, remove
+   * and restore. The tab's own signature covers results and filters. */
+  calculations: number;
   /** The installed limits tables, by object: a file replaced under the same
    * name is a different ranking. The Interface tab's "% of range" divides by
    * these. */
@@ -183,7 +186,8 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
   let wholeYearLines: CaseSeries[] | null = null;
   const wholeYear = capped ? undefined : () => (wholeYearLines ??= input.overview.resolve(draws));
   const spanOf = (line: CaseSeries): YearSpan =>
-    line.spec?.caseId ? input.spanOfCase(line.spec.caseId) : { firstYear: NO_YEAR, numYears: 1 };
+    line.span ??
+    (line.spec?.caseId ? input.spanOfCase(line.spec.caseId) : { firstYear: NO_YEAR, numYears: 1 });
   const charts: ChartsInput = {
     boxDims: query.boxDims,
     limits: input.limitLines(series),
@@ -242,6 +246,7 @@ function browseFrame<B>(input: FrameInput<B>): BrowseFrame<B> {
       generatorGroupsRev: freshness.generatorGroupsRev,
       busGroupsRev: freshness.busGroupsRev,
       interfaceGroupsRev: freshness.interfaceGroupsRev,
+      calculations: freshness.calculations,
       limits: limits.join(','),
     },
     input.activeTabId,

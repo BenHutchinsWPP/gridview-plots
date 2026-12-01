@@ -149,6 +149,10 @@ export function createCaseViews(store: CaseStore) {
       return names;
     },
     spanOfCase,
+    /** Whether a Case is loaded, by id. */
+    hasCase: (caseId: string): boolean => ownerOf(caseId) !== undefined,
+    /** Whether a loaded Case answers to this name (or display name). */
+    caseNamed: (name: string): boolean => caseForName(store.listCases(), name) !== undefined,
     spansOf,
     loadedYears,
     loadedSpans,

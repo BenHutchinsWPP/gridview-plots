@@ -735,4 +735,48 @@ check('(e) a time pane offers "overlay years" only over more than one year', () 
   assert.deepEqual(log, ['rerender'], 'a tick re-renders');
 });
 
+/** A dated line whose span skips Feb 29, as a Calculation's does. */
+function skippingLine(caseLabel, firstYear, numYears, color) {
+  const years = { firstYear, numYears, skipsLeapDay: true };
+  const line = datedLine(caseLabel, firstYear, numYears, color);
+  return { line: { ...line, facets: { ...line.facets, years } }, years };
+}
+
+check('(i) an interval pane under a Years filter counts a skipping leap year as 8,760', () => {
+  const { line, years } = skippingLine('SAMPLE_CALC', 2035, 3);
+  const hoursOf = (kept) => {
+    const pane = createPane(
+      0,
+      paneElements(),
+      { rerender() {}, datesChange() {} },
+      REAL,
+      'interval',
+    );
+    pane.render(frameOf([line], { spanOf: () => years, years: kept }));
+    return pane.figure().capture.realHours;
+  };
+  assert.equal(hoursOf(new Set([2036])), 8760);
+  assert.equal(hoursOf(new Set([2035, 2036])), 2 * 8760);
+});
+
+check('a time pane axis counts a skipping leap year as 8,760', () => {
+  const { line, years } = skippingLine('SAMPLE_CALC', 2036, 1);
+  const pane = createPane(0, paneElements(), { rerender() {}, datesChange() {} }, REAL, 'time');
+  pane.render(frameOf([line], { spanOf: () => years }));
+  assert.equal(pane.figure().capture.realHours, 8760);
+});
+
+check('an X-Y pair counts a skipping leap year as 8,760', () => {
+  const x = skippingLine('SAMPLE_CALCX', 2036, 1);
+  const y = skippingLine('SAMPLE_CALCY', 2036, 1, '#ff7f0e');
+  const spans = { SAMPLE_CALCX: x.years, SAMPLE_CALCY: y.years };
+  assert.equal(xyOf(x.line, y.line, spans).pane.figure().capture.realHours, 8760);
+  const plain = datedLine('SAMPLE_CASEB', 2036, 1, '#ff7f0e');
+  const mixed = xyOf(x.line, plain, {
+    SAMPLE_CALCX: x.years,
+    SAMPLE_CASEB: { firstYear: 2036, numYears: 1 },
+  });
+  assert.equal(mixed.pane.figure().capture.realHours, 8760, 'a pair has only the hours both have');
+});
+
 console.log(`\n${passed} checks passed`);

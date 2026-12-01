@@ -89,6 +89,10 @@ export interface ManifestV3 {
   lookups?: Record<string, unknown>;
   /** Pinned rows, each against its Case's INDEX in `cases` (see `SavedPin`). */
   pins?: readonly SavedPin[];
+  /** Calculations, each a `SavedCalculation` or an unreadable entry's raw
+   * form; operands and pins name them by index. Read only through
+   * `readSavedCalculations`. Absent in older bundles. */
+  calculations?: readonly unknown[];
   /** Read only, never written: older bundles' pins, carrying each Case's id
    * in this manifest. `restoreBundle` converts them to `pins`. */
   selections?: readonly SelectionEntry[];
@@ -258,6 +262,13 @@ export interface BundleContents extends Partial<SessionReference> {
   readonly drawerHeight?: number | null;
   /** The session's inventory, keyed by live Case id; written by index. */
   readonly inventory?: InventorySnapshot;
+  /** `saveCalculations`' output and the ids `savePins` indexes Calculation
+   * pins by, in the same order. */
+  readonly calculations?: {
+    readonly entries: readonly unknown[];
+    readonly calcIds: readonly string[];
+    readonly warnings: readonly string[];
+  };
 }
 
 /**
@@ -284,6 +295,7 @@ export function buildManifest(
     xyColours = [],
     drawerHeight = null,
     inventory,
+    calculations,
   } = contents;
   const manifestCases: ManifestCaseV3[] = [];
   const cubes: Uint8Array<ArrayBuffer>[] = [];
@@ -343,7 +355,11 @@ export function buildManifest(
   const pins = savePins(
     selections,
     manifestCases.map((entry) => entry.id),
+    calculations?.calcIds ?? [],
   );
+  if (calculations !== undefined && calculations.entries.length > 0) {
+    manifest.calculations = [...calculations.entries];
+  }
   if (pins.length > 0) {
     manifest.pins = pins;
   }

@@ -80,6 +80,7 @@ const modulePaths = [
   tsFilesIn('src/ui'),
   tsFilesIn('src/ui/panes'),
   tsFilesIn('src/figure'),
+  tsFilesUnder('src/calc/ui'),
   ...tableUiDirectories().map(tsFilesIn),
 ].flat();
 
@@ -113,7 +114,74 @@ assert.ok(
     `where every kind's picker builds a modal subtree (found: ${modulePaths.join(', ')})`,
 );
 
+assert.ok(
+  modulePaths.includes('src/calc/ui/editor.ts'),
+  `the glob reaches src/calc/ui/, where the Calculation editor builds a modal (found: ${modulePaths.join(', ')})`,
+);
+
 const modules = modulePaths.map((path) => [path, read(path)]);
+
+// A Calculation's name, unit, formula and an operand's Case name and label come
+// from a bundle or a file, so nothing in the editor may parse a string as
+// markup. The needles are banned as text, comments included.
+{
+  const SINKS = [
+    'setHTMLUnsafe',
+    'parseFromString',
+    'DOMParser',
+    'srcdoc',
+    'innerHTML',
+    'outerHTML',
+    'insertAdjacentHTML',
+    'document.write',
+    'createContextualFragment',
+  ];
+  const found = [];
+  for (const [path, text] of modules) {
+    if (!path.startsWith('src/calc/ui/')) continue;
+    for (const needle of SINKS) {
+      let index = text.indexOf(needle);
+      while (index >= 0) {
+        found.push(`${path}:${text.slice(0, index).split('\n').length}: ${needle}`);
+        index = text.indexOf(needle, index + needle.length);
+      }
+    }
+  }
+  assert.deepEqual(
+    found,
+    [],
+    'no markup sink in src/calc/ui/: set bundle-sourced strings with textContent, value or a ' +
+      'text node. Found:\n' +
+      found.join('\n'),
+  );
+  console.log('ok - src/calc/ui/ has no markup sink');
+}
+
+// The editor takes its keys in the capture phase and stops them, as the other
+// dialogs do, so a key pressed on one of its buttons never reaches the app's
+// keydown owner behind the modal.
+{
+  const editor = read('src/calc/ui/editor.ts');
+  assert.ok(
+    editor.includes("document.addEventListener('keydown', onKey, true)") &&
+      editor.includes("document.removeEventListener('keydown', onKey, true)"),
+    'the Calculation editor adds and removes its Escape listener in the capture phase',
+  );
+  assert.match(
+    editor,
+    /backdrop\.addEventListener\('keydown', \(event\) => event\.stopPropagation\(\)\)/,
+    'a key pressed inside the editor stops at its backdrop',
+  );
+  console.log('ok - the Calculation editor stops its keys from reaching the app');
+  // A pick repaints the browser's lists, and a rebuilt list scrolls to its top,
+  // so a pick far down one would leave view.
+  assert.ok(
+    editor.includes('const scrolled = lists.map((list) => list.scrollTop)') &&
+      editor.includes('list.scrollTop = holds[i] === listHolds[i] ? scrolled[i] : 0'),
+    'the series browser keeps each list where it was scrolled across a repaint',
+  );
+  console.log('ok - a pick in the series browser keeps its list scrolled');
+}
 
 // ------------------------------------------------------------------- (a)
 //
@@ -510,6 +578,88 @@ assert.ok(
   'a hidden .browse-field is not displayed',
 );
 console.log('ok - the toolbar Variable field hides on the Selected tab');
+
+// A cell a row cannot switch (a Calculation's Case) is muted: the table paints
+// the class and the title, the drawer asks per row, and the stylesheet styles it.
+assert.ok(/\.browse-cell-muted\s*\{/.test(css), '.browse-cell-muted is styled');
+{
+  const table = read('src/ui/browse-table.ts');
+  assert.ok(
+    table.includes("classList.add('browse-cell-muted')") &&
+      table.includes('data._titles[at]') &&
+      table.includes('data._muted[at]'),
+    'the table paints cellMuted as the class and cellTitle as the title',
+  );
+  assert.ok(
+    read('src/ui/browse-drawer.ts').includes('cellMuted: (row: number) => isCalculationRef('),
+    'the Selected tab mutes a Calculation row by isCalculationRef',
+  );
+}
+console.log('ok - a muted Selected cell is styled and applied');
+
+// A row's actions are buttons in a column of their own: a press neither starts
+// a range nor previews, the column is not copied, and a notice on the notes
+// line clears on OK, a tab change and a rebuild.
+{
+  const table = read('src/ui/browse-table.ts');
+  const cell = table.match(/function actionsCell\([\s\S]*?\n  \}\n/)?.[0] ?? '';
+  const press =
+    cell.match(
+      /for \(const type of \['mousedown', 'dblclick'\] as const\) \{[\s\S]*?\n      \}\n/,
+    )?.[0] ?? '';
+  assert.ok(press.includes('event.stopPropagation()') && !press.includes('preventDefault'));
+  const click = cell.match(/addEventListener\('click', \(event\) => \{[\s\S]*?\}\);/)?.[0] ?? '';
+  assert.ok(
+    click.includes('event.stopPropagation()') && click.includes('host.onRowAction(action.id, ref)'),
+    'a click stops before the row preview and reaches the host',
+  );
+  assert.ok(cell.includes('button.textContent = action.label'), 'labels are text, not markup');
+  assert.ok(!cell.includes('innerHTML'));
+  const column = table.match(/if \(tab\.rowActions\) \{[\s\S]*?\n    \}\n/)?.[0] ?? '';
+  assert.ok(
+    column.includes('clipboard: false') &&
+      column.includes('frozen: true') &&
+      column.includes('headerSort: false'),
+    'the actions column is frozen, unsorted and not copied',
+  );
+  assert.ok(
+    /defs\.push\(\{[\s\S]*?field: ACTIONS_FIELD[\s\S]*?\}\);\s*\}\s*return defs;/.test(table),
+    'the actions column is pushed and the whole list returned',
+  );
+  const rows = table.match(/function rowsOf\([\s\S]*?\n  \}\n/)?.[0] ?? '';
+  assert.ok(rows.includes('rowExtras(tab, columns, rowIndex)'), 'row data carries its extras');
+  assert.ok(
+    column.includes('actionsCell(data._actions, data._ref)') &&
+      !/current\?\.rowActions/.test(table) &&
+      !/column\.cell(?:Title|Muted)\?\./.test(table),
+    'formatters read the row, never the tab on screen, for per-row actions, titles and muting',
+  );
+  const drawerText = read('src/ui/browse-drawer.ts');
+  assert.ok(drawerText.includes('handlers.onRowAction?.(activeId, actionId, ref)'));
+  const clears = drawerText.match(/\bnotice = null;/g)?.length ?? 0;
+  const tabClicks = drawerText.match(/notice = null;\n\s*activeId = /g)?.length ?? 0;
+  assert.equal(tabClicks, 3, 'each of the three tab changes clears the notice');
+  assert.ok(clears >= 6, 'OK, a rebuild and the fallback clear it too');
+  assert.ok(
+    /if \(state\.signature !== latest\.signature\) \{\s*built\.clear\(\);\s*notice = null;/.test(
+      drawerText,
+    ),
+    'a rebuild clears the notice',
+  );
+  assert.ok(drawerText.includes('document.createTextNode(showing.text)'), 'the notice is text');
+  assert.ok(drawerText.includes('noticeShown(notice, activeId)'), 'the guard is noticeShown');
+  const okClick =
+    drawerText.match(/ok\.addEventListener\('click', \(\) => \{[\s\S]*?\n      \}\);/)?.[0] ?? '';
+  assert.ok(/notice = null;\s*draw\(\);/.test(okClick), 'OK clears the notice and redraws');
+  const empty = drawerText.slice(
+    drawerText.indexOf("notesLine.textContent = 'Nothing loaded yet") - 120,
+    drawerText.indexOf("notesLine.textContent = 'Nothing loaded yet"),
+  );
+  assert.ok(empty.includes("classList.remove('browse-notice')"), 'an empty drawer drops the red');
+  assert.ok(/\.browse-notice\s*\{[^}]*--color-negative/.test(css));
+  assert.ok(/\.browse-row-action\b/.test(css));
+}
+console.log('ok - row actions and the drawer notice are wired and contained');
 
 /** One CSS rule's body, as text: from the selector to the closing brace. */
 function cssBlock(text, selector) {
@@ -1667,5 +1817,168 @@ console.log(
   );
   console.log(
     'ok - the Years chips are the loaded years, shown past one, and follow what is loaded',
+  );
+}
+
+// ------------------------------------------------------------ cells as text
+// Tabulator writes a column's string results (a formatter's, a title, a
+// clipboard value, a tooltip) with innerHTML, and a cell or header holds names
+// a file or bundle supplied. So every such hook is a node builder or escaped,
+// and the page writes HTML nowhere else. A textual scan cannot tell a node
+// from a string, so the clipboard escape is also run in
+// tests/test_browse_cells.mjs.
+const HTML_SINK =
+  /\b(?:innerHTML|outerHTML)\b\s*(?:(?:\|\||&&|\?\?|\+)?=(?!=)|:)|['"](?:inner|outer)HTML['"]|insertAdjacentHTML|setHTMLUnsafe|parseFromString|createContextualFragment|document\.write/g;
+const ALLOWED_SINK = /^innerHTML\s*=\s*(?:''|'&#x25BE;');?\s*$/;
+const NODE_HOOKS = ['formatter', 'titleFormatter'];
+const STRING_HOOKS = [
+  'formatterClipboard',
+  'formatterPrint',
+  'formatterHtmlOutput',
+  'titleClipboard',
+  'titlePrint',
+  'titleDownload',
+  'titleHtmlOutput',
+  'title',
+  'tooltip',
+  'headerTooltip',
+  'cellTooltip',
+  'placeholder',
+];
+const HOOK = new RegExp(
+  `(?<![A-Za-z0-9_$.])(${[...NODE_HOOKS, ...STRING_HOOKS].join('|')})\\s*[:(]`,
+  'g',
+);
+const NODE_BUILDERS = /\b(?:cellText|tickCell|switchSelect|titleOf|markedCell|actionsCell)\(/;
+const NODE_LEAF = /^\s*(?:cellText|tickCell|switchSelect|titleOf|markedCell|actionsCell)\(/;
+const ESCAPERS = /\b(?:escapeHtml|clipboardCell)\(/;
+const ASSIGNED_HOOK = new RegExp(
+  `\\.(?:${[...NODE_HOOKS, ...STRING_HOOKS.filter((key) => !['title', 'tooltip', 'placeholder'].includes(key))].join('|')})\\s*=(?!=)`,
+  'g',
+);
+const BANNED_OPTIONS =
+  /\b(?:headerTooltip|responsiveLayout|formatterPrint|formatterHtmlOutput)\b|\.download\(\s*['"]html|\.print\(|\bprint\s*:\s*true/g;
+
+/** The source of one option's value: from its key to the comma that ends it. */
+function hookBody(text, from) {
+  let depth = 0;
+  for (let at = from; at < text.length; at++) {
+    const ch = text[at];
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) {
+      if (--depth < 0) return text.slice(from, at);
+    } else if (ch === ',' && depth === 0 && at > from) return text.slice(from, at);
+  }
+  return text.slice(from);
+}
+
+/** The leaves of a returned expression: a ternary's two branches, recursively. */
+function leavesOf(expr) {
+  let depth = 0;
+  let question = -1;
+  for (let at = 0; at < expr.length; at++) {
+    const ch = expr[at];
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth--;
+    else if (depth === 0 && ch === '?' && expr[at + 1] !== '.' && question < 0) question = at;
+    else if (depth === 0 && ch === ':' && question >= 0) {
+      return [...leavesOf(expr.slice(question + 1, at)), ...leavesOf(expr.slice(at + 1))];
+    }
+  }
+  return [expr];
+}
+
+/** Every way `text` (one source file) breaks the cells-as-text rule. */
+function htmlSinkViolations(text, usesTabulator) {
+  const found = [];
+  for (const match of text.matchAll(HTML_SINK)) {
+    const rest = text.slice(match.index, text.indexOf('\n', match.index));
+    if (!ALLOWED_SINK.test(rest)) found.push(`HTML sink: ${rest.trim()}`);
+  }
+  if (!usesTabulator) return found;
+  for (const match of text.matchAll(BANNED_OPTIONS)) found.push(`banned: ${match[0]}`);
+  for (const match of text.matchAll(ASSIGNED_HOOK)) found.push(`a hook assigned: ${match[0]}`);
+  for (const match of text.matchAll(HOOK)) {
+    const key = match[1];
+    const body = hookBody(text, match.index);
+    if (NODE_HOOKS.includes(key)) {
+      if (!NODE_BUILDERS.test(body)) found.push(`${key} does not build a node: ${body}`);
+      const results = [...body.matchAll(/\breturn\s+([^;]*);/g)].map((m) => m[1]);
+      const arrow = /=>\s*(?![\s{])([\s\S]*)$/.exec(body);
+      if (arrow) results.push(arrow[1]);
+      for (const result of results)
+        for (const leaf of leavesOf(result))
+          if (!NODE_LEAF.test(leaf)) found.push(`${key} returns a non-node: ${leaf.trim()}`);
+      if (/String\(|\.textContent|\.innerText|\.toString\(|(?:return|=>|\?|:)\s*[`'"]/.test(body))
+        found.push(`${key} returns a string: ${body}`);
+    } else if (!ESCAPERS.test(body)) {
+      found.push(`${key} is not escaped: ${body}`);
+    }
+  }
+  return found;
+}
+
+{
+  for (const file of tsFilesUnder('src')) {
+    const text = read(file);
+    const violations = htmlSinkViolations(text, /from 'tabulator-tables'/.test(text));
+    assert.deepEqual(violations, [], `${file}: cells are text`);
+  }
+
+  // Each planted line is a way back to a markup sink; the scan must refuse it.
+  const planted = [
+    'el.innerHTML += x;',
+    "el['innerHTML'] = x;",
+    'Object.assign(el, { innerHTML: x });',
+    "el.insertAdjacentHTML('beforeend', x);",
+    'el.outerHTML = x;',
+    'el.innerHTML = name;',
+    'el.setHTMLUnsafe(x);',
+    'formatter: (c) => String(c.getValue()),\n',
+    "formatter: 'html',\n",
+    'formatter(cell) { return cell.getValue(); },\n',
+    'formatter: (c) => cellText(c.getValue()).textContent,\n',
+    'formatter: (c) => { cellText(c); return c.getValue(); },\n',
+    'titleFormatter: () => `<b>${x}</b>`,\n',
+    'formatterClipboard: (c) => c.getValue(),\n',
+    'formatterClipboard(c) { return c.getValue(); },\n',
+    'titleClipboard: column.label,\n',
+    'title: column.label,\n',
+    'tooltip: (e, c) => c.getValue(),\n',
+    'headerTooltip: true,\n',
+    "responsiveLayout: 'collapse',\n",
+    "table.download('html', 'x.html');",
+    'table.print();',
+    "formatter: (cell) => { return control ? switchSelect(control, 'k', 'c') : data[`d${i}`]; },\n",
+    'formatter: (c) => (x ? cellText(c) : c.getValue()),\n',
+    'el.innerHTML ||= x;',
+    'el.innerHTML ??= x;',
+    'el.innerHTML &&= x;',
+    "Reflect.set(el, 'innerHTML', x);",
+    'column.formatter = (c) => c.getValue();',
+  ];
+  for (const line of planted) {
+    assert.notDeepEqual(htmlSinkViolations(line, true), [], `scan refuses: ${line.trim()}`);
+  }
+  const clean = [
+    "el.innerHTML = '';",
+    "filterBtn.innerHTML = '&#x25BE;';",
+    'formatter: (cell) => cellText(cell.getValue()),',
+    'titleClipboard: escapeHtml(column.label),',
+    'formatterClipboard: (cell) => clipboardCell(cell.getValue()),',
+  ];
+  for (const line of clean) {
+    assert.deepEqual(htmlSinkViolations(line, true), [], `scan allows: ${line}`);
+  }
+
+  const table = read('src/ui/browse-table.ts');
+  assert.ok(
+    table.includes('markedCell(data, i, cellText(data[`d${i}`]))'),
+    'the no-switch cell is cellText of its painted text',
+  );
+  assert.ok(table.includes('titleClipboard: escapeHtml('), 'a header copies escaped');
+  assert.ok(table.includes('clipboardCopyFormatter'), 'and its plain copy decodes it');
+  console.log(
+    'ok - browse cells are nodes, copies are escaped, and innerHTML is written only to clear',
   );
 }

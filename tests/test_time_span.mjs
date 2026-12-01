@@ -54,6 +54,7 @@ const { YEAR_SLOT_HOURS: H } = await import('../src/model/calendar.ts');
 const { NO_YEAR } = await import('../src/app/boxes.ts');
 const { buildFigure, FIGURE_SIZES } = await import('../src/figure/build.ts');
 const { shade } = await import('../src/ui/palette.ts');
+const { yearsShown } = await import('../src/ui/panes/adapter.ts');
 const { createLegendAdapter } = await import('../src/ui/panes/legend.ts');
 const { filtersLabel } = await import('../src/app/browse-scope.ts');
 const { figureFilters } = await import('../src/app/render-frame.ts');
@@ -1243,6 +1244,61 @@ await check('(k) the overview strip under an overlay is its one slot, a trace pe
     ofKind(svg, 'text').every((n) => !/20\d\d/.test(n.textContent)),
     'no year named',
   );
+});
+
+/** A line that has no Feb 29 in its leap years. */
+const skipping = (line) => {
+  const span = { ...line.span, skipsLeapDay: true };
+  return { ...line, span, facets: { ...line.facets, years: span } };
+};
+
+await check('(k) a line that skips Feb 29 counts a leap year as 8,760 under overlay years', () => {
+  const calc = skipping(lineOf('SAMPLE_CALC', 2035, 3, (h) => h, '#ff7f0e'));
+  const alone = overlaid(frameFor([calc])).adapter.figure.capture().capture;
+  assert.equal(alone.realHours, 3 * 8760);
+  const beside = overlaid(
+    frameFor([calc, lineOf('SAMPLE_CASEM', 2035, 3)]),
+  ).adapter.figure.capture().capture;
+  assert.equal(beside.realHours, 8760 + 8784 + 8760, 'a Case line in the year keeps its Feb 29');
+});
+
+await check('(k) a time pane axis counts a skipping line’s leap year as 8,760', () => {
+  const calc = skipping(lineOf('SAMPLE_CALC', 2036, 1));
+  const { adapter } = drawn(createTimeAdapter, frameFor([calc]));
+  assert.equal(adapter.figure.capture().capture.realHours, 8760);
+  const beside = drawn(createTimeAdapter, frameFor([calc, lineOf('SAMPLE_CASEM', 2036, 1)]));
+  assert.equal(beside.adapter.figure.capture().capture.realHours, 8784);
+});
+
+await check(
+  'a skipping leap year under an hour filter reads "of 8,760 hours" in the Figure',
+  () => {
+    const half = (h) => (h % 24 < 12 || (h >= FEB29[0] && h < FEB29[1]) ? NaN : 5);
+    const calc = skipping(lineOf('SAMPLE_CALC', 2036, 1, half));
+    const { adapter } = drawn(createTimeAdapter, frameFor([calc]));
+    const { capture } = adapter.figure.capture();
+    assert.equal(capture.realHours, 8760);
+    const figure = buildFigure({
+      ...capture,
+      hourFilter: 'Hour (HE): 13, 14',
+      size: FIGURE_SIZES.half,
+      measureText: (text, pt) => text.length * pt * 0.5,
+    });
+    assert.ok(
+      svgTexts(figure.svg).includes('Hours shown: Hour (HE): 13, 14 (4,380 of 8,760 hours)'),
+      svgTexts(figure.svg).join(' | '),
+    );
+  },
+);
+
+await check('yearsShown keeps skipsLeapDay on the cut span', () => {
+  const calc = skipping(lineOf('SAMPLE_CALC', 2035, 3));
+  assert.deepEqual(yearsShown(calc.facets, [2036, 2036]).years, {
+    firstYear: 2036,
+    numYears: 1,
+    skipsLeapDay: true,
+  });
+  assert.equal(yearsShown(calc.facets, [2040, 2041]).years, undefined);
 });
 
 console.log(`\n${passed} checks passed`);

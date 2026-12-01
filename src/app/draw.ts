@@ -13,7 +13,13 @@
 // (`src/series/label.ts`).
 
 import { rowKeyOf, type TableRow } from '../model/case-model';
-import { memberSignature, resolveSeries, specFromRow, type ResolveOptions } from '../series/model';
+import {
+  memberSignature,
+  resolveSeries,
+  specFromRow,
+  type ResolveOptions,
+  type SeriesBuffers,
+} from '../series/model';
 import { fullLabel, shortLabels, type SeriesFacets } from '../series/label';
 import { RANGE_LABEL, type RangeLimits } from '../series/range';
 import type { SeriesPool } from '../series/pool';
@@ -34,6 +40,9 @@ import {
 } from '../ui/browse-model';
 import type { CaseSeries } from '../ui/charts';
 import type { Filters } from '../model/types';
+import { calculationLine, type CalcResult } from '../calc/engine';
+import { CALC_KIND, calcIdOf } from '../calc/ids';
+import type { Calculation } from '../calc/model';
 
 /** One row to draw, its assigned colour, and whether it is the preview. */
 export interface Draw {
@@ -76,6 +85,10 @@ export interface DrawContext {
     year: number,
     numYears: number,
   ): RangeLimits;
+  /** A Calculation and its current result, or undefined when it is gone. */
+  calculation(
+    calcId: string,
+  ): { readonly calc: Calculation; readonly result: CalcResult } | undefined;
   /** Every drawn line's buffers, whatever its kind. */
   lines: SeriesPool;
 }
@@ -83,7 +96,8 @@ export interface DrawContext {
 /** Resolve one draw, or `null` when its table is gone (a Case removed between
  * pin and repaint): a dropped line, not an error. */
 export function resolveDraw(context: DrawContext, draw: Draw): CaseSeries | null {
-  const resolve = RESOLVERS[draw.ref.kind];
+  // Own keys only: a saved `kind` of `constructor` must not reach `Object`.
+  const resolve = Object.hasOwn(RESOLVERS, draw.ref.kind) ? RESOLVERS[draw.ref.kind] : undefined;
   // A kind this build cannot draw. Not a `never` check: the drawer may list
   // kinds with no resolver.
   if (!resolve) return null;
@@ -99,6 +113,7 @@ const RESOLVERS: Readonly<Record<string, KindResolver>> = {
   interface: resolveInterfaceDraw,
   bus: resolveBusDraw,
   generator: resolveGeneratorDraw,
+  [CALC_KIND]: resolveCalculationDraw,
 };
 
 /**
@@ -110,6 +125,12 @@ const RESOLVERS: Readonly<Record<string, KindResolver>> = {
  */
 function bufferKey(ref: BrowseRowRef): string[] {
   return [ref.caseId, ref.slotKey, ref.variable, groupSubject(ref), ref.perUnit ? 'p.u.' : ''];
+}
+
+/** The one place a line's buffers are asked of the pool, for every kind and
+ * for a Calculation. */
+function bufferFor(context: DrawContext, ref: BrowseRowRef, hours: number): SeriesBuffers {
+  return context.lines.for(hours, ...bufferKey(ref));
 }
 
 /**
@@ -146,6 +167,37 @@ function nameDrawnSet(series: readonly CaseSeries[]): void {
 /** The table at a (case, slot) reference, by row key. */
 function rowAt<T>(rows: readonly TableRow<T>[], ref: BrowseRowRef): TableRow<T> | undefined {
   return rows.find((row) => row.key === rowKeyOf(ref.caseId, ref.slotKey));
+}
+
+/** An Area is found by its Case alone: its slot key plays no part. */
+function areaOf(context: DrawContext, caseId: string): AreaCase | undefined {
+  return context.areaCases().find((entry) => entry.id === caseId);
+}
+
+/**
+ * The table a kind's resolver draws a (case, slot) from, or undefined. The
+ * resolvers read it through the same functions, so a Calculation's staleness
+ * key (`src/app/calc-operands.ts`) cannot name a table the draw does not read.
+ */
+export function tableOfKind(
+  context: DrawContext,
+  kind: string,
+  caseId: string,
+  slotKey: string,
+): object | undefined {
+  const ref = { caseId, slotKey } as BrowseRowRef;
+  switch (kind) {
+    case 'area':
+      return areaOf(context, caseId)?.data;
+    case 'interface':
+      return rowAt(context.interfaceRows(), ref)?.data;
+    case 'bus':
+      return rowAt(context.busRows(), ref)?.data;
+    case 'generator':
+      return rowAt(context.generatorRows(), ref)?.data;
+    default:
+      return undefined;
+  }
 }
 
 /** The subject a buffer hangs off: the entity, or the group label plus its
@@ -194,7 +246,7 @@ function draw(
   const years = spanOfTable(table);
   if (years) facets = { ...facets, years };
   const full = fullLabel(facets);
-  const buffer = context.lines.for(table.numYears * YEAR_SLOT_HOURS, ...bufferKey(spec.ref));
+  const buffer = bufferFor(context, spec.ref, table.numYears * YEAR_SLOT_HOURS);
   const resolved = resolveSeries(
     SERIES_RESOLVERS,
     specFromRow(spec.ref),
@@ -244,7 +296,7 @@ function countedGroup(
 }
 
 function resolveAreaDraw(context: DrawContext, spec: Draw): CaseSeries | null {
-  const owner = context.areaCases().find((entry) => entry.id === spec.ref.caseId);
+  const owner = areaOf(context, spec.ref.caseId);
   if (!owner) return null;
   return draw(
     context,
@@ -325,4 +377,43 @@ function resolveGeneratorDraw(context: DrawContext, spec: Draw): CaseSeries | nu
     row.label,
     countedGroup(context, spec.ref, GENERATOR_MEMBERS),
   );
+}
+
+/** A Calculation row has no table: its hours are the engine's result, drawn
+ * through `calculationLine`, never through `specFromRow`. Its years skip
+ * Feb 29, so a leap year counts 8,760. */
+function resolveCalculationDraw(context: DrawContext, spec: Draw): CaseSeries | null {
+  const found = context.calculation(calcIdOf(spec.ref) ?? '');
+  if (!found) return null;
+  const { calc, result } = found;
+  const perUnit = spec.ref.perUnit === true;
+  let facets: SeriesFacets = {
+    caseLabel: '',
+    kind: CALC_KIND,
+    variable: calc.unit,
+    unit: calc.unit,
+    subject: calc.name,
+    ...(result.ok ? { years: { ...result.span, skipsLeapDay: true as const } } : {}),
+    ...(perUnit ? { range: RANGE_LABEL } : {}),
+  };
+  const full = fullLabel(facets);
+  // A refused result draws nothing, so one slot is all its buffers need.
+  const hours = result.ok ? result.span.numYears * YEAR_SLOT_HOURS : YEAR_SLOT_HOURS;
+  const buffer = bufferFor(context, spec.ref, hours);
+  const line = calculationLine(
+    calc,
+    result,
+    context.filters,
+    buffer,
+    { name: full, detail: full, tableLabel: calc.name, color: spec.color, dashed: spec.dashed },
+    perUnit,
+  );
+  if (line.rangeLabel && facets.range) {
+    facets = { ...facets, range: line.rangeLabel };
+    line.name = line.detail = fullLabel(facets);
+  }
+  // A refused "% of range" line is still a percent, as an ok one is.
+  if (perUnit && line.values === null) line.unit = '%';
+  line.facets = facets;
+  return line;
 }

@@ -17,7 +17,7 @@
 
 import { scaleOf, scalesOf } from '../../series/scales';
 import uPlot from 'uplot';
-import { YEAR_SLOT_HOURS, realHours } from '../../model/calendar';
+import { YEAR_SLOT_HOURS, yearHours } from '../../model/calendar';
 import { NO_YEAR } from '../../app/boxes';
 import { checkStackOverlap, stackOrder } from '../../series/model';
 import { shade, withAlpha } from '../palette';
@@ -888,11 +888,16 @@ export function createTimeAdapter(host: PaneHost): PaneAdapter {
         overlay: { series, year, base: entry.color },
       }));
     });
-    const drawnYears = new Set(
-      lines.flatMap((entry) => (entry.overlay ? [entry.overlay.year ?? NO_YEAR] : [])),
-    );
+    // A year counts 8,760 only when every line drawn in it skips Feb 29.
+    const drawnYears = new Map<number, boolean>();
+    for (const entry of lines) {
+      if (!entry.overlay) continue;
+      const year = entry.overlay.year ?? NO_YEAR;
+      const skips = entry.facets?.years?.skipsLeapDay === true;
+      drawnYears.set(year, (drawnYears.get(year) ?? true) && skips);
+    }
     let hours = 0;
-    for (const year of drawnYears) hours += realHours(year, 1);
+    for (const [year, skips] of drawnYears) hours += yearHours(year, skips);
     return {
       capture: { ...shot.capture, lines, realHours: hours },
       shown: { ...shot.shown, yearsOverlaid: true },

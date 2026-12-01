@@ -35,7 +35,7 @@ import {
 // The scope half comes off the Import Dialog, which is the only auxiliary file
 // for which that is true -- see `src/app/import-plan.ts`'s `LimitPlan`.
 import { createLimitsStore } from './limits/store';
-import { YEAR_SLOT_HOURS, yearsStillLoaded } from './model/calendar';
+import { YEAR_SLOT_HOURS, yearsStillLoaded, type YearSpan } from './model/calendar';
 import { createScratch, hasData } from './tables/area/kernels';
 import * as longPool from './tables/long/pool';
 import type { GroupEditingHost } from './app/group-editing';
@@ -71,7 +71,7 @@ import { readCsvHeader, showGroupingsMapping } from './ui/groupings-mapping';
 import { mountSection } from './ui/section';
 import { createScratchPool, createSeriesPool } from './series/pool';
 import { showImportDialog } from './ui/import-dialog';
-import { appendSizeOf, appendTableOf, createRetainGates } from './tables/registry';
+import { appendSizeOf, appendTableOf, createRetainGates, TABLE_KINDS } from './tables/registry';
 import { createTableAttach } from './app/attach';
 import { createInventory, groupsInput } from './inventory/store';
 import { showContentsPanel } from './ui/contents-panel';
@@ -93,9 +93,17 @@ import { AREA_SLOT, createIngestKinds } from './app/ingest-kinds';
 import { createDropLoad } from './app/drop-load';
 import { createNotesLedger } from './app/notes-ledger';
 import { readSessionReference } from './session/reference';
-import { createBrowseScopes, filtersLabel } from './app/browse-scope';
+import { createBrowseScopes, filtersLabel, identityOf } from './app/browse-scope';
 import { createRankMemo } from './kernels';
-import { resolveDraw } from './app/draw';
+import { resolveDraw, tableOfKind } from './app/draw';
+import { createCalculationEngine, NO_FILTERS } from './calc/engine';
+import { calculationRef, createCalculationStore } from './calc/model';
+import { restoreCalculations, saveCalculations, type RestoredFrom } from './calc/envelope';
+import { createCalcOperands } from './app/calc-operands';
+import { anyCaseHoldsTable, createCalculations } from './app/calculations';
+import { openCalculationEditor } from './calc/ui/editor';
+import { CALC_TAB_ID, calcIdOf, isCalculationRef } from './calc/ids';
+import { NO_YEAR } from './app/boxes';
 import {
   computeFrame,
   datesClearedOf,
@@ -110,7 +118,7 @@ import { createLimitLines } from './app/limit-lines';
 import { createContents, kindLabel } from './app/contents';
 import { createGroupKinds } from './app/group-kinds';
 import { createSaveRestore } from './app/save-restore';
-import { createBrowseWiring } from './app/browse-wiring';
+import { createBrowseWiring, unitChoices } from './app/browse-wiring';
 
 // ---------------------------------------------------------------- state
 
@@ -237,6 +245,30 @@ const drawnLimits = createLimitLines({
   spanOfCase: views.spanOfCase,
 });
 
+/** The session's Calculations. The engine reads tables only through the
+ * operand context below, whose scratch pool is its own: resolving an operand
+ * into a drawn line's buffers would overwrite what a pane is showing. */
+const calcStore = createCalculationStore();
+const calcOperands = createCalcOperands({
+  resolve: (draw) => resolveDraw(operandContext, draw),
+  kinds: TABLE_KINDS,
+  tableOf: (kind, caseId, slotKey) => tableOfKind(operandContext, kind, caseId, slotKey),
+  spanOfCase: views.spanOfCase,
+  groupsRev: () => `${groupingsRev}.${generatorGroupsRev}.${busGroupsRev}.${interfaceGroupsRev}`,
+  lookups: allLookups,
+  identityOf,
+});
+/** The Cases and Calculations the last restore made, which an unreadable
+ * Calculation's saved indexes still point at. Undefined before any restore. */
+let calcRestoredFrom: RestoredFrom | undefined;
+const calcEngine = createCalculationEngine({
+  store: calcStore,
+  ...calcOperands,
+  hasCase: views.hasCase,
+  caseNamed: views.caseNamed,
+  caseLabel: views.caseLabel,
+});
+
 /** What a draw reads from this module's state, through accessors so a removed
  * Case can never come back from a snapshot. */
 const drawSource: DrawSource = {
@@ -249,7 +281,14 @@ const drawSource: DrawSource = {
   busNames: views.busNames,
   busKv,
   interfaceRange: drawnLimits.interfaceRange,
+  calculation(id) {
+    const calc = calcStore.get(id);
+    const result = calc && calcEngine.result(id);
+    return calc && result ? { calc, result } : undefined;
+  },
 };
+/** Operands resolve raw, through a scratch pool of their own. */
+const operandContext = drawContextOf(drawSource, () => NO_FILTERS, createScratchPool());
 const drawnSource = lineSourceOf(drawContextOf(drawSource, () => query.filters, drawLines));
 
 /** A year overview's lines: the drawn set again, dates cleared, into buffers
@@ -292,6 +331,7 @@ function render(): void {
       generatorGroupsRev,
       busGroupsRev,
       interfaceGroupsRev,
+      calculations: calcStore.rev(),
       limits: { shared: limitsStore.sharedLimits(), cases: limitsStore.caseLimits() },
     },
     activeTabId: browseDrawer.activeTabId(),
@@ -307,7 +347,7 @@ function render(): void {
   browseDrawer.render({
     ...drawer,
     caseLabel: views.caseLabel,
-    spanOfCase: views.spanOfCase,
+    spanOfRow,
     selectedVariable: () => browseWiring.switches(drawer.signature).variable,
     selectedPercent: () => browseWiring.switches(drawer.signature).percent,
     selectedCase: () => browseWiring.switches(drawer.signature).case,
@@ -424,7 +464,7 @@ async function downloadHourly(download: HourlyDownload): Promise<void> {
         resolve: (ref) => resolveDraw(exportContext, { ref, color: '#000000', dashed: false }),
         caseLabel: views.caseLabel,
         caseNames: views.caseNames,
-        spanOfCase: views.spanOfCase,
+        spanOfRow,
         progress: (message) => setBusy(message),
         nextFrame,
         confirm: confirmLargeDownload,
@@ -720,6 +760,14 @@ const saveRestore = createSaveRestore({
     xyColours: charts.xyColours(),
     drawerHeight: browseDrawer.heightPx(),
     inventory: inventory.snapshot(),
+    calculations: {
+      ...saveCalculations(
+        calcStore.list(),
+        caseStore.listCases().map((entry) => entry.id),
+        calcRestoredFrom,
+      ),
+      calcIds: calcStore.list().map((calc) => calc.id),
+    },
   }),
   restoreView,
   adoptGroups: (loaded, named, taken) => {
@@ -743,12 +791,26 @@ const saveRestore = createSaveRestore({
  * the first restored Area table, which its cubes are indexed by), the Case
  * selection, the pins, the panes and the drawer's height.
  */
-function restoreView(loaded: RestoredBundle, made: readonly { id: string }[]): void {
+function restoreView(
+  loaded: RestoredBundle,
+  made: readonly { id: string; name: string }[],
+): readonly string[] {
+  // Ids restart at calc-1 on every restore: a plane cached under the last
+  // study's calc-1 must never answer for this one's.
+  for (const calc of calcStore.list()) calcEngine.forget(calc.id);
+  const restored = restoreCalculations(loaded.calculations, made, calcStore, TABLE_KINDS);
+  calcRestoredFrom = restored.restoredFrom;
+  const { calcs } = restored;
   const firstArea = areaCases()[0];
   if (firstArea) setAxis(firstArea.data.areas);
   render();
   setQueryCases();
-  browseDrawer.setSelection(restorePins(loaded.pins, made));
+  browseDrawer.setSelection(
+    restorePins(loaded.pins, made, (i, perUnit) => {
+      const calc = calcs[i];
+      return calc && calculationRef(calc, i, perUnit);
+    }),
+  );
   if (loaded.layout) charts.setLayout(loaded.layout as SlotType[]);
   charts.setIntervals(loaded.intervals);
   charts.setOverlayYears(loaded.overlayYears);
@@ -768,7 +830,64 @@ function restoreView(loaded: RestoredBundle, made: readonly { id: string }[]): v
   if (typeof loaded.drawerHeight === 'number') {
     browseDrawer.restoreHeight(loaded.drawerHeight);
   }
+  return restored.warnings;
 }
+
+/** A row's years: a Calculation's are its result's (none when it has none),
+ * any other row's are its Case's. */
+function spanOfRow(ref: BrowseRowRef): YearSpan {
+  if (isCalculationRef(ref)) {
+    return calcSpanOf(calcIdOf(ref) ?? '') ?? { firstYear: NO_YEAR, numYears: 1 };
+  }
+  return views.spanOfCase(ref.caseId);
+}
+
+/** A Calculation's years, once it has a result. */
+function calcSpanOf(id: string): YearSpan | undefined {
+  const result = calcEngine.result(id);
+  return result?.ok ? result.span : undefined;
+}
+
+/** The Calculations tab's buttons and the pins that follow a definition. */
+const calculations = createCalculations({
+  store: calcStore,
+  engine: calcEngine,
+  hasCases: () => anyCaseHoldsTable(caseStore.listCases()),
+  filters: () => query.filters,
+  pinned: () => browsePinned,
+  replacePins: (entries, rescaled) => browseDrawer.replacePins(entries, rescaled),
+  notice: (text) => browseDrawer.showNotice(text === null ? null : { tabId: CALC_TAB_ID, text }),
+  say: (lines) => notes.set('session', [...lines]),
+  render: () => render(),
+  openEditor(request) {
+    openCalculationEditor(
+      {
+        store: calcStore,
+        engine: calcEngine,
+        // A getter: the editor reads the catalog at every repaint, so a load
+        // that finishes while it is open is seen.
+        get catalog() {
+          return browseWiring.operandCatalog();
+        },
+        units: unitChoices(),
+        filters: () => query.filters,
+        caseLabel: views.caseLabel,
+        spanOf: (operand) =>
+          'calculation' in operand
+            ? calcSpanOf(operand.calculation)
+            : views.hasCase(operand.series.caseId)
+              ? views.spanOfCase(operand.series.caseId)
+              : undefined,
+        saved(calc) {
+          calculations.refreshPins();
+          notes.set('session', [`Saved ${calc.name}.`]);
+          render();
+        },
+      },
+      request,
+    );
+  },
+});
 
 /** The browse drawer's tabs, handlers and Selected-tab switches. */
 const browseWiring = createBrowseWiring({
@@ -799,6 +918,9 @@ const browseWiring = createBrowseWiring({
     void downloadHourly(download);
   },
   editors: groupKinds,
+  calculations: () => calcStore.list(),
+  calculationTab: () => calculations.declareTab(),
+  actCalculation: (actionId, ref) => calculations.act(actionId, ref),
   editAreaGroups() {
     void showGroupEditor({ present: presentAreas() }).then((csv) => {
       if (csv === null) return;

@@ -658,9 +658,31 @@ ok('the figure directory imports no table kind', () => {
   );
 });
 
+// A Calculation combines series it was handed; a calc module importing a
+// kind would be the first step to a formula that branches on one.
+ok('the calculation directory imports no table kind', () => {
+  const calcFiles = FILES.filter((f) => f.startsWith('src/calc/'));
+  assert.ok(calcFiles.includes('src/calc/expr.ts'), 'the scan found the formula parser');
+  const offenders = calcFiles.filter((f) =>
+    /from '[./]*(?:tables\/|data\/(?:area|bus|generator|interface)\/)/.test(read(f)),
+  );
+  assert.deepEqual(
+    offenders,
+    [],
+    'these calculation modules import a kind:\n  ' + offenders.join('\n  '),
+  );
+});
+
 // A `Date` reads a slot hour in the viewer's timezone and moves it a day.
 ok('the time axis and the calendar construct no Date', () => {
-  const axisFiles = ['src/ui/chart-format.ts', 'src/model/calendar.ts', 'src/figure/time.ts'];
+  const axisFiles = [
+    'src/ui/chart-format.ts',
+    'src/model/calendar.ts',
+    'src/figure/time.ts',
+    'src/calc/engine.ts',
+    'src/calc/evaluate.ts',
+    'src/calc/ui/editor-model.ts',
+  ];
   const offenders = axisFiles.filter((f) =>
     read(f)
       .split('\n')

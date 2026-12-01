@@ -41,16 +41,24 @@ export function isLeapYear(year: number): boolean {
 
 /** Hours a Case actually has. The slot is storage, never a count: every
  * denominator and coverage check uses this, not `YEAR_SLOT_HOURS * numYears`. */
-export function realHours(firstYear: number, numYears: number): number {
+export function realHours(firstYear: number, numYears: number, skipsLeapDay = false): number {
   let hours = 0;
-  for (let y = firstYear; y < firstYear + numYears; y++) hours += isLeapYear(y) ? 8784 : 8760;
+  for (let y = firstYear; y < firstYear + numYears; y++) hours += yearHours(y, skipsLeapDay);
   return hours;
+}
+
+/** Hours one year has: 8,784 for a leap year, 8,760 otherwise and for a leap
+ * year whose line skips Feb 29. */
+export function yearHours(year: number, skipsLeapDay = false): number {
+  return isLeapYear(year) && !skipsLeapDay ? 8784 : 8760;
 }
 
 /** A Case's years: what `realHours` counts. */
 export interface YearSpan {
   readonly firstYear: number;
   readonly numYears: number;
+  /** A line that has no Feb 29 in its leap years: they count 8,760. */
+  readonly skipsLeapDay?: true;
 }
 
 /** The years a loaded table states, read structurally so a new kind takes
@@ -69,7 +77,8 @@ export function spanOfTable(data: unknown): YearSpan | null {
  * 0 for no span; the caller names its own neutral Case. */
 export function mostRealHours(spans: readonly YearSpan[]): number {
   let most = 0;
-  for (const span of spans) most = Math.max(most, realHours(span.firstYear, span.numYears));
+  for (const span of spans)
+    most = Math.max(most, realHours(span.firstYear, span.numYears, span.skipsLeapDay === true));
   return most;
 }
 
@@ -364,7 +373,7 @@ export function savedHoursOnSlot(
 }
 
 // Feb 29 is day 59 of the slot; the 8,760-hour year has Mar 1 there.
-const FEB_29_HOUR = (SLOT_MONTH_STARTS[1] + 28) * 24;
+export const FEB_29_HOUR = (SLOT_MONTH_STARTS[1] + 28) * 24;
 
 function insertFeb29<T extends Float32Array | Uint8Array>(
   from: T,

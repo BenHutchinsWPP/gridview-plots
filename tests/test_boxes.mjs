@@ -110,6 +110,19 @@ check('a line with no Case has no year box rather than one under a stand-in year
   assert.deepEqual(groups, []);
 });
 
+check('a line carrying its own span, with no Case, boxes by that span', () => {
+  const own = {
+    ...line('SAMPLE_CASE1', () => 0),
+    spec: undefined,
+    span: { firstYear: 2036, numYears: 1, skipsLeapDay: true },
+  };
+  const groups = computeBoxes([own], 'year', spanOf, scratchLog().scratchOf);
+  assert.deepEqual(
+    groups.map((group) => group.label),
+    ['2036'],
+  );
+});
+
 check('the scratch is asked once, for the longest drawn line', () => {
   const { asked, scratchOf } = scratchLog();
   computeBoxes([line('SAMPLE_CASE1', () => 0), three], 'season', spanOf, scratchOf);

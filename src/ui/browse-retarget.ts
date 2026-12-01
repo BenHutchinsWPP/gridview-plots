@@ -20,10 +20,15 @@
 //     for which one the analyst meant. The kind answers only what it alone
 //     knows: whether the subject has data there, its unit, and whether a group
 //     combines it.
+//   * **A Calculation pin is left where it is.** It picks its own Cases and
+//     series, so a Case or Variable switch is computed over the other pins,
+//     counts the Calculations it leaves out, and moves none of them. Its
+//     Unit switches like any pin's.
 //   * **"% of range" switches the same way**: on for all when any pin is in
 //     its own unit, off only when every pin is already %. A pin in MW and the
 //     same pin in % become one pin, the first one's colour and place kept.
 
+import { isCalculationRef } from '../calc/ids';
 import { CASE_GROUP_BY } from '../series/model';
 import {
   dependsOnVariable,
@@ -133,9 +138,15 @@ export interface VariableSwitch {
   readonly variables: readonly string[];
   readonly variable: string;
   readonly refusal?: string;
+  /** Calculation pins the switch does not move. */
+  readonly leftOut?: number;
 }
 
 const refused = (refusal: string): VariableSwitch => ({ variables: [], variable: '', refusal });
+
+/** Said when every pin is a Calculation, for both the Case and Variable switch. */
+const ALL_CALCULATIONS =
+  'A Calculation picks its own Cases and series, so there is nothing to switch.';
 
 /** The value every item shares, or undefined when they differ. */
 function shared<T>(values: readonly T[]): T | undefined {
@@ -143,10 +154,13 @@ function shared<T>(values: readonly T[]): T | undefined {
 }
 
 export function variableSwitch(
-  pins: readonly BrowseRowRef[],
+  allPins: readonly BrowseRowRef[],
   kinds: KindRetargets,
 ): VariableSwitch {
-  if (pins.length === 0) return refused('Pin a series to switch its variable.');
+  if (allPins.length === 0) return refused('Pin a series to switch its variable.');
+  const pins = allPins.filter((ref) => !isCalculationRef(ref));
+  const leftOut = allPins.length - pins.length;
+  if (pins.length === 0) return refused(ALL_CALCULATIONS);
   const current = shared(pins.map((ref) => ref.variable));
   // Every pin must take it, so each pin's own tables list the candidates.
   const candidates = new Set<string>(current === undefined ? [] : [current]);
@@ -169,6 +183,7 @@ export function variableSwitch(
   return {
     variables,
     variable: current ?? '',
+    ...(leftOut > 0 ? { leftOut } : {}),
     ...(others === 0
       ? {
           refusal:
@@ -213,7 +228,7 @@ export function retargetVariable(
 ): SelectionEntry[] {
   const moved = entries.map((entry) => {
     const ref = entry.ref;
-    if (ref.variable === variable) return entry;
+    if (ref.variable === variable || isCalculationRef(ref)) return entry;
     const target = targetOf(kinds, ref, variable);
     if (!target) return entry;
     const next = withRowId({
@@ -252,6 +267,8 @@ export interface CaseSwitch {
   readonly cases: readonly CaseOption[];
   readonly caseId: string;
   readonly refusal?: string;
+  /** Calculation pins the switch does not move. */
+  readonly leftOut?: number;
 }
 
 /** How many blocking pins an option names before it counts the rest. */
@@ -263,12 +280,15 @@ const pinName = (ref: BrowseRowRef): string => ref.label ?? String(ref.entity);
  * A blocked Case is still listed, disabled and naming its blockers, so what
  * is withheld is said; a native `<select>` skips it under the arrow keys. */
 export function caseSwitch(
-  pins: readonly BrowseRowRef[],
+  allPins: readonly BrowseRowRef[],
   kinds: KindRetargets,
   cases: readonly CaseChoice[],
 ): CaseSwitch {
   const off = (refusal: string): CaseSwitch => ({ cases: [], caseId: '', refusal });
-  if (pins.length === 0) return off('Pin a series to switch its Case.');
+  if (allPins.length === 0) return off('Pin a series to switch its Case.');
+  const pins = allPins.filter((ref) => !isCalculationRef(ref));
+  const leftOut = allPins.length - pins.length;
+  if (pins.length === 0) return off(ALL_CALCULATIONS);
   const current = shared(pins.map((ref) => ref.caseId));
   const options = cases.map((entry): CaseOption => {
     if (entry.id === current) return { id: entry.id, label: entry.label };
@@ -291,6 +311,7 @@ export function caseSwitch(
   return {
     cases: options,
     caseId: current ?? '',
+    ...(leftOut > 0 ? { leftOut } : {}),
     ...(options.length < 2 ? { refusal: 'Only one Case is loaded.' } : {}),
   };
 }
@@ -309,7 +330,7 @@ export function retargetCase(
   if (!to) return [...entries];
   const moved = entries.map((entry) => {
     const ref = entry.ref;
-    if (ref.caseId === caseId) return entry;
+    if (ref.caseId === caseId || isCalculationRef(ref)) return entry;
     const target = targetOf(kinds, ref, ref.variable, caseId);
     if (!target) return entry;
     const from = cases.find((c) => c.id === ref.caseId)?.name;

@@ -19,6 +19,7 @@
 //   * Busy is set and a frame yielded before the first resolve, then again
 //     between chunks, so the progress line paints and input stays refused.
 
+import { isCalculationRef } from '../calc/ids';
 import type { BrowseRowRef } from '../ui/browse-model';
 import { pinnedConstraint, rowSubject, type CaseNames } from '../ui/browse-model';
 import type { CaseSeries } from '../ui/charts';
@@ -56,9 +57,9 @@ export interface HourlyExportHost {
   resolve(ref: BrowseRowRef): CaseSeries | null;
   /** A Case's label (`caseLabel`), for a row whose table is gone. */
   caseLabel(caseId: string): string;
-  /** A Case's years: a column (wide) or run of rows (long) each, Feb 29's
-   * rows (long) only for a leap year. */
-  spanOfCase(caseId: string): YearSpan;
+  /** A row's years: a column (wide) or run of rows (long) each, Feb 29's
+   * rows (long) only for a leap year. A Calculation's are its result's. */
+  spanOfRow(ref: BrowseRowRef): YearSpan;
   /** Case names, for a frozen filter chosen in another Case. */
   readonly caseNames: CaseNames;
   /** The busy line: input is refused while it is set. */
@@ -89,7 +90,7 @@ export async function exportHourly(
   for (let start = 0; start < refs.length; start += CHUNK) {
     for (const ref of refs.slice(start, start + CHUNK)) {
       const entry = entryOf(ref, host.resolve(ref), host.caseLabel, host.caseNames);
-      entries.push({ ...entry, span: host.spanOfCase(ref.caseId) });
+      entries.push({ ...entry, span: host.spanOfRow(ref) });
     }
     host.progress(`Resolving series ${entries.length.toLocaleString()} of ${total}…`);
     await host.nextFrame();
@@ -155,6 +156,7 @@ function valuesOf(series: CaseSeries | null): Float32Array | null {
 
 /** A row whose table is gone is refused under the facets its ref carries. */
 const GONE = 'its table is no longer loaded';
+const GONE_CALCULATION = 'its Calculation was deleted';
 
 function entryOf(
   ref: BrowseRowRef,
@@ -173,7 +175,7 @@ function entryOf(
   }
   return {
     facets: facetsOfRef(ref, caseLabelOf, caseNames),
-    refusal: series?.refusal ?? GONE,
+    refusal: series?.refusal ?? (isCalculationRef(ref) ? GONE_CALCULATION : GONE),
     warnings: [],
     ratio,
   };
@@ -185,7 +187,8 @@ function facetsOfRef(
   caseNames: CaseNames,
 ): SeriesFacets {
   return {
-    caseLabel: caseLabelOf(ref.caseId),
+    // A Calculation has no Case, and the Case labels answer for a gone one.
+    caseLabel: isCalculationRef(ref) ? '' : caseLabelOf(ref.caseId),
     kind: ref.kind,
     variable: ref.variable,
     unit: ref.unit,

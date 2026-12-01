@@ -110,9 +110,11 @@ on a nine-year file.
   non-leap year's Feb 29 is NaN and flagged phantom in the calendar, with no
   weekday. A Feb 29 dated in a non-leap year is a bad date, refused by both
   `block.c` files, never a blank to fill.
-- **The slot is storage, never a count.** Every "N of M hours", coverage check
-  and status sentence uses `realHours`, so a non-leap Case reads 8,760 of
-  8,760, never 8,760 of 8,784. Asserted by `tests/test_calendar.mjs`,
+- **The slot is storage, never a count.** Every "N of M hours", coverage
+  check and status sentence uses `realHours`, so a non-leap Case reads 8,760
+  of 8,760, never 8,760 of 8,784. A Calculation skips Feb 29, so its leap
+  year is 8,760 hours (see Calculations); a year a Calculation and a Case
+  both cover counts the Case's. Asserted by `tests/test_calendar.mjs`,
   `tests/test_long_refusals.mjs`, `tests/test_ingest_interface.mjs`,
   `tests/test_ingest_area.mjs`, `tests/test_drop_load.mjs`,
   `tests/test_render_frame.mjs`, `tests/test_panes.mjs` and
@@ -387,6 +389,52 @@ by `tests/test_hourly_csv.mjs` and `tests/test_time_span.mjs`.
   panes paint, instead of restating each pane's refusal rules. A pane that
   refuses without `banner(body, 'refusal', …)` would still offer a figure.
   Asserted by `tests/test_dom_contract.mjs`.
+
+### Calculations
+
+- **A Calculation is not a kind.** `src/calc/` imports no table kind and
+  no kind's data; what it needs from a kind (operand planes, the
+  picker's lists, the unit choices) is composed in
+  `src/app/browse-wiring.ts` and `src/main.ts` and handed in. Asserted by
+  `tests/test_rot_guards.mjs`.
+- **A formula is an expression tree, never JavaScript.** A bundle is a
+  file people send each other, and code restored from one would run in a
+  page that can rewrite the OPFS saves. No `eval` or `Function(` in
+  `src/`. Asserted by `tests/test_calc_expr.mjs`. For the same reason
+  every string a bundle or a file carries reaches the page as text,
+  never through `innerHTML`; asserted by `tests/test_browse_cells.mjs`
+  and `tests/test_dom_contract.mjs`.
+- **A saved formula is untrusted input.** Its tree is read with an
+  explicit stack and bounded (2,000 nodes, tree depth 64, 26 series, a
+  chain of 32 Calculations, 500 Calculations a bundle). A typed formula
+  is held to the same bounds by the same check, so whatever saves reads
+  back. Past a bound, or naming an x it has no series
+  for, one Calculation is refused with a reason and the restore goes on.
+  Nothing a bundle holds throws out of restore or render. Asserted by
+  `tests/test_calc_expr.mjs`, `tests/test_calc_engine.mjs`,
+  `tests/test_calc_envelope.mjs` and `tests/test_storage.mjs`.
+- **Blank in, blank out.** A blank operand hour, a division by zero or a
+  result that is not finite is blank and counted, never 0. Every Feb 29
+  hour of a Calculation is blank and counted nowhere, so its year reads
+  N of 8,760 even in a leap year: its line's span carries
+  `skipsLeapDay`. Asserted by `tests/test_calc_engine.mjs`.
+- **An operand never freezes.** A group operand carries no members, so
+  it follows group edits. Asserted by `tests/test_calc_editor.mjs`.
+- **Wire format.** `manifest.calculations` is ordered; an operand names
+  its Case by its index in `cases` and an upstream Calculation by its
+  index in `calculations`; the formula is `{ v, tree }`. A Calculation
+  pin is `{ calculation, perUnit?, color }` in `pins`, and its row id is
+  `calculation <id>` with ` | p.u.`, so a rename orphans nothing. An
+  entry a build cannot read keeps its index, is listed as unreadable,
+  and is written back as read, except that its Case and Calculation
+  indexes follow the same remap as any entry's when this build could
+  read its series; when it could not, the entry is written verbatim and
+  the save warns if a Case or Calculation was removed since the restore.
+  So a newer build's formula survives a pass through an older one.
+  Asserted by `tests/test_calc_envelope.mjs`.
+- **A Calculation pin never switches Case or Variable**: its operands may
+  span Cases. The Selected tab's switches leave it out and say so.
+  Asserted by `tests/test_browse.mjs`.
 
 ### Module layout
 

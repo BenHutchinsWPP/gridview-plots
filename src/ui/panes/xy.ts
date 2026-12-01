@@ -16,7 +16,7 @@
 // to compare. Different counts of kept years have no pairing and refuse.
 // A colour series pairs the same way, its kth year against X's kth.
 
-import { YEAR_SLOT_HOURS, realHours } from '../../model/calendar';
+import { YEAR_SLOT_HOURS, yearHours } from '../../model/calendar';
 import { NO_YEAR } from '../../app/boxes';
 import { scalesOf } from '../../series/scales';
 import type { CaseSeries, ChartsInput } from '../charts';
@@ -944,8 +944,9 @@ export function createXyAdapter(host: PaneHost): PaneAdapter {
         // a non-leap year pairs nothing.
         let hours = 0;
         pairing.x.forEach((xSlot, k) => {
-          const real = (slot: KeptSlot) => realHours(slot.year ?? NO_YEAR, 1);
-          hours += Math.min(real(xSlot), real(pairing.y[k]));
+          const real = (slot: KeptSlot, side: number) =>
+            yearHours(slot.year ?? NO_YEAR, lines[side].facets?.years?.skipsLeapDay === true);
+          hours += Math.min(real(xSlot, 0), real(pairing.y[k], 1));
         });
         return { ...shot, capture: { ...shot.capture, lines, realHours: hours } };
       },

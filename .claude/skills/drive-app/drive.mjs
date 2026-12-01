@@ -262,3 +262,80 @@ export async function stackedSlot(page, n = 4) {
 export async function loadCaseFiles(page, files, caseName = 'SAMPLE_Summer') {
   await loadIntoCases(page, files, () => caseName);
 }
+/**
+ * Define one Calculation in the editor modal from the Calculations tab. A
+ * pick is `{ case, table, object, variable }` (the browser's four columns,
+ * each matched by its text) or `{ calculation }` (the Calculations table,
+ * then that Calculation by name). `unit` is the unit's text in the editor's
+ * Unit list (`ratio, no unit` for `''`); a text the list lacks is typed as a
+ * custom unit. Returns once Save has closed the modal.
+ */
+export async function newCalculation(page, { name, unit, picks, formula }) {
+  await tab(page, 'Calculations');
+  await page.getByRole('button', { name: /New calculation/ }).click();
+  const modal = page.locator('.calc-modal');
+  await modal.waitFor();
+  const item = (col, text) => {
+    const exact = typeof text === 'string' ? new RegExp(`^${escapeRe(text)}$`) : text;
+    return modal
+      .locator(`.calc-mill .groups-column:nth-child(${col}) .groups-item`)
+      .filter({ has: page.locator('span:first-child', { hasText: exact }) })
+      .first();
+  };
+  for (const [i, pick] of picks.entries()) {
+    if (pick.calculation !== undefined) {
+      await item(2, 'Calculations').click();
+      await item(3, pick.calculation).click();
+      // A Calculation has one variable, its unit; take whichever is listed.
+      const only = modal.locator('.calc-mill .groups-column:nth-child(4) .calc-variable');
+      if ((await only.count()) > 0) await only.first().click();
+    } else {
+      await item(1, pick.case).click();
+      await item(2, pick.table).click();
+      await item(3, pick.object).click();
+      await item(4, pick.variable).click();
+    }
+    await modal.getByRole('button', { name: `Add as x${i + 1}` }).click();
+  }
+  await modal.getByLabel('Name', { exact: true }).fill(name);
+  const units = await modal.getByLabel('Unit', { exact: true }).locator('option').allInnerTexts();
+  if (units.includes(unit))
+    await modal.getByLabel('Unit', { exact: true }).selectOption({ label: unit });
+  else {
+    await modal.getByLabel('Unit', { exact: true }).selectOption('custom');
+    await modal.getByLabel('Custom unit').fill(unit);
+  }
+  await modal.getByLabel('Formula', { exact: true }).fill(formula);
+  await modal.getByRole('button', { name: 'Save calculation' }).click();
+  await modal.waitFor({ state: 'detached' });
+  await idle(page);
+}
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * The Calculations tab's rows as text: Name, Unit, Formula, Years, Average
+ * and Check (when the tab has the column), plus the row's action buttons.
+ */
+export async function calculationRows(page) {
+  await tab(page, 'Calculations');
+  await page.waitForFunction(() => !document.querySelector('#browse-drawer [data-loading]'));
+  return page.evaluate(() => {
+    const heads = [...document.querySelectorAll('#browse-drawer .tabulator-col')].map((th) =>
+      th.innerText
+        .trim()
+        .split('\n')[0]
+        .replace(/[▾▲▼\s]+$/, '')
+        .trim(),
+    );
+    return [...document.querySelectorAll('#browse-drawer .browse-row')].map((tr) => {
+      const cells = [...tr.querySelectorAll('.tabulator-cell')];
+      const o = {};
+      heads.forEach((h, i) => {
+        if (h && ['Name', 'Unit', 'Formula', 'Years', 'Average', 'Check'].includes(h))
+          o[h] = cells[i]?.innerText.trim();
+      });
+      o.pinned = tr.querySelector('input[type=checkbox]')?.checked ?? false;
+      o.actions = [...tr.querySelectorAll('.browse-row-action')].map((b) => b.textContent.trim());
+      return o;
+    });
+  });
+}

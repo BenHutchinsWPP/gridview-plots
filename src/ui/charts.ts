@@ -43,6 +43,8 @@ export interface CaseSeries {
   /** Shown in place of a chart. */
   refusal?: string;
   warnings: string[];
+  /** A line that knows its own years; every `spanOf` prefers it to its Case's. */
+  span?: YearSpan;
   /** Kept values, sorted ascending. */
   sorted: Float32Array;
   n: number;

@@ -20,7 +20,9 @@
 
 import { RANKED, RANKED_COUNTS, RANKED_FIELDS, type RankedRow, type Stats } from '../kernels';
 import { CASE_GROUP_BY, memberSignature } from '../series/model';
+import { subjectLabel } from '../series/label';
 import { CASE_COLORS } from './palette';
+import { CALC_KIND, calcIdOf, isCalculationRef, isCalculationRowId } from '../calc/ids';
 
 /** A cell's value. `null` is blank, whatever the file spelled it. */
 export type CellValue = string | number | null;
@@ -72,7 +74,15 @@ export interface BrowseRowRef {
  * drawing different lines. */
 export type RowIdParts = Pick<
   BrowseRowRef,
-  'caseId' | 'slotKey' | 'entity' | 'variable' | 'groupBy' | 'groupValue' | 'members' | 'perUnit'
+  | 'kind'
+  | 'caseId'
+  | 'slotKey'
+  | 'entity'
+  | 'variable'
+  | 'groupBy'
+  | 'groupValue'
+  | 'members'
+  | 'perUnit'
 >;
 
 /**
@@ -84,6 +94,10 @@ export type RowIdParts = Pick<
  * token, so its spelling is wire format.
  */
 export function rowIdOf(parts: RowIdParts): string {
+  // A Calculation's id carries neither name nor unit, so a rename keeps its pins.
+  if (isCalculationRef(parts)) {
+    return [parts.slotKey, parts.perUnit ? 'p.u.' : ''].filter(Boolean).join(' | ');
+  }
   return [
     parts.caseId,
     parts.slotKey,
@@ -115,6 +129,30 @@ export function rowSubject(
   if (ref.groupBy !== CASE_GROUP_BY || value === undefined || !label.startsWith(value))
     return label;
   return caseLabelOf(ref.caseId) + label.slice(value.length);
+}
+
+/** The Selected tab's Case cell. A Calculation has no Case, and the Case
+ * labels answer "a Case no longer loaded" for the empty id, so it is never
+ * asked. */
+export function selectedCaseCell(ref: BrowseRowRef, caseLabel: (caseId: string) => string): string {
+  return isCalculationRef(ref) ? 'Calculation' : caseLabel(ref.caseId);
+}
+
+/** The Selected tab's Entity cell: a Calculation's name, else the series'
+ * subject as a line's label reads it. */
+export function selectedEntityCell(
+  ref: BrowseRowRef,
+  caseLabel: (caseId: string) => string,
+): string {
+  if (isCalculationRef(ref)) return ref.label ?? String(ref.entity);
+  return subjectLabel({
+    caseLabel: caseLabel(ref.caseId),
+    kind: ref.kind,
+    variable: ref.variable,
+    unit: ref.unit,
+    subject: rowSubject(ref, caseLabel),
+    ...(ref.groupBy ? { groupBy: ref.groupBy } : {}),
+  });
 }
 
 /** A tab's Case labels by Case id, from the scoped tables that carry them. */
@@ -186,6 +224,11 @@ export interface BrowseColumn {
   readonly cellClass?: CellClass | ((row: number) => CellClass);
   /** Individual categorical identities, independent of the scalar display. */
   readonly filterValues?: (row: number) => readonly string[];
+  /** A cell's hover text, where a row's cell needs a reason the column
+   * does not (a Calculation's Case that cannot be switched). */
+  readonly cellTitle?: (row: number) => string | undefined;
+  /** The cell is set apart as not applicable to this row. */
+  readonly cellMuted?: (row: number) => boolean;
   value(row: number): CellValue;
 }
 
@@ -195,6 +238,41 @@ export function cellClassOf(column: BrowseColumn, row: number): CellClass {
   const hint = column.cellClass;
   if (hint === undefined) return 'quantity';
   return typeof hint === 'function' ? hint(row) : hint;
+}
+
+/** One button in a row's actions cell. */
+export interface RowAction {
+  readonly id: string;
+  readonly label: string;
+  readonly title?: string;
+}
+
+/** What a row's cells say beyond their values, read from the tab that owns
+ * the row: its action buttons, and per column a hover title and a muted
+ * flag. The table carries this on the row's data, so a repaint of the old
+ * rows under a new tab never asks the new tab about an old row's index. */
+export function rowExtras(
+  tab: BrowseTab,
+  columns: readonly BrowseColumn[],
+  row: number,
+): {
+  readonly actions: readonly RowAction[];
+  readonly titles: readonly (string | undefined)[];
+  readonly muted: readonly boolean[];
+} {
+  return {
+    actions: tab.rowActions?.(row) ?? [],
+    titles: columns.map((column) => column.cellTitle?.(row)),
+    muted: columns.map((column) => column.cellMuted?.(row) === true),
+  };
+}
+
+/** The notice to paint on the active tab: only one raised for that tab. */
+export function noticeShown(
+  notice: { readonly tabId: string; readonly text: string } | null,
+  activeId: string,
+): { readonly tabId: string; readonly text: string } | null {
+  return notice !== null && notice.tabId === activeId ? notice : null;
 }
 
 /** One kind's tab, built by that kind's own adapter
@@ -215,6 +293,13 @@ export interface BrowseTab {
   readonly notes: readonly string[];
   /** e.g. opening editors. */
   readonly actions?: readonly { id: string; label: string }[];
+  /** Buttons painted in the row's own last cell; a click reaches the host
+   * with the action's id and that row's ref. Row-indexed like a column's
+   * `value`, so a transform that drops rows remaps it. */
+  readonly rowActions?: (row: number) => readonly RowAction[];
+  /** The tab lists a row that has no hours in the hours shown (it has
+   * something else to say), so `withoutEmptyRows` leaves it whole. */
+  readonly keepsEmptyRows?: true;
   /** Filter keys the grouped build already applied before aggregating, which
    * `visibleRows` skips: a max bound on units is not a max bound on their
    * sum. Absent on an ungrouped tab. */
@@ -239,6 +324,9 @@ export interface SwitchControl {
   readonly value: string;
   /** Why the whole control is off, or undefined when it answers. */
   readonly refusal?: string;
+  /** A short phrase painted after the control, for what the switch leaves
+   * out ("leaves out 1 Calculation"). */
+  readonly note?: string;
   readonly title: string;
   onChange(value: string): void;
 }
@@ -364,7 +452,12 @@ export function pinLines(
           : 'more series are pinned than the charts draw',
       });
     } else if (!line) {
-      out.set(id, { drawn: false, reason: 'its table is no longer loaded' });
+      out.set(id, {
+        drawn: false,
+        reason: isCalculationRowId(id)
+          ? 'its Calculation was deleted'
+          : 'its table is no longer loaded',
+      });
     } else if (line.values === null) {
       out.set(id, { drawn: false, reason: line.refusal ?? 'refused' });
     } else {
@@ -457,6 +550,7 @@ export function statColumns(
  * the Selected tab is never passed through it, so a pin cannot vanish.
  */
 export function withoutEmptyRows(tab: BrowseTab): BrowseTab {
+  if (tab.keepsEmptyRows) return tab;
   const hours = tab.columns.find((column) => column.key === 'stat.n');
   if (!hours) return tab;
   const kept: number[] = [];
@@ -478,6 +572,8 @@ export function withoutEmptyRows(tab: BrowseTab): BrowseTab {
           ? { filterValues: (row: number) => column.filterValues!(from(row)) }
           : {}),
         ...(typeof hint === 'function' ? { cellClass: (row: number) => hint(from(row)) } : {}),
+        ...(column.cellTitle ? { cellTitle: (row: number) => column.cellTitle!(from(row)) } : {}),
+        ...(column.cellMuted ? { cellMuted: (row: number) => column.cellMuted!(from(row)) } : {}),
       };
     }),
     notes: [
@@ -491,6 +587,7 @@ export function withoutEmptyRows(tab: BrowseTab): BrowseTab {
           ),
         }
       : {}),
+    ...(tab.rowActions ? { rowActions: (row: number) => tab.rowActions!(from(row)) } : {}),
   };
 }
 
@@ -735,7 +832,7 @@ export function visibleColumns(tab: BrowseTab, view: ViewState): BrowseColumn[] 
  * `tests/test_browse.mjs`.
  */
 export function headerSignature(tab: BrowseTab, view: ViewState): string {
-  const parts = [tab.id, view.groupBy ?? ''];
+  const parts = [tab.id, view.groupBy ?? '', tab.rowActions ? 'actions' : ''];
   for (const column of visibleColumns(tab, view)) {
     parts.push(
       column.key,
@@ -748,7 +845,7 @@ export function headerSignature(tab: BrowseTab, view: ViewState): string {
     );
     const control = tab.switches?.get(column.key);
     if (control) {
-      parts.push(control.value, control.refusal ?? '', control.title);
+      parts.push(control.value, control.refusal ?? '', control.title, control.note ?? '');
       for (const option of control.options) {
         parts.push(option.value, option.label, option.disabled ?? '');
       }
@@ -1235,33 +1332,56 @@ export interface SelectionStore {
 }
 
 /**
- * A pin as a bundle stores it: by index into the manifest's `cases`, never a
- * live Case id (a restore mints fresh ids). The row id is rebuilt from the
- * restored Case.
+ * A pin as a bundle stores it: by index into the manifest's `cases` (or, for
+ * a Calculation, into its `calculations`), never a live id (a restore mints
+ * fresh ids). The row id is rebuilt from the restored Case or Calculation.
+ * An older build skips a pin with no `case`, so a Calculation pin costs it
+ * only that pin.
  */
-export interface SavedPin {
+export type SavedPin = SavedCasePin | SavedCalculationPin;
+export interface SavedCasePin {
   /** Index into the bundle manifest's `cases`. */
   readonly case: number;
   readonly ref: Omit<BrowseRowRef, 'id' | 'caseId'>;
   readonly color: string;
 }
+export interface SavedCalculationPin {
+  /** Index into the bundle manifest's `calculations`. */
+  readonly calculation: number;
+  readonly perUnit?: true;
+  readonly color: string;
+}
 
 /** Drop the fields a restore rebuilds, so a saved ref cannot carry them. */
-function storedRef(ref: BrowseRowRef): SavedPin['ref'] {
+function storedRef(ref: BrowseRowRef): SavedCasePin['ref'] {
   // A saved ref never carries `caseName`: the Case is the pin's index.
   const { id, caseId, caseName, ...rest } = ref as BrowseRowRef & { caseName?: string };
   return rest;
 }
 
-/** Live pins as a bundle stores them. `caseIds` is the bundle's case list in
- * manifest order; a pin whose Case the bundle does not carry is not saved,
- * since nothing could restore it. */
+/** Live pins as a bundle stores them. `caseIds` and `calcIds` are the
+ * bundle's Case and Calculation lists in manifest order; a pin whose Case or
+ * Calculation the bundle does not carry is not saved, since nothing could
+ * restore it. */
 export function savePins(
   entries: readonly SelectionEntry[],
   caseIds: readonly string[],
+  calcIds: readonly string[] = [],
 ): SavedPin[] {
   const out: SavedPin[] = [];
   for (const entry of entries) {
+    if (entry.ref.kind === CALC_KIND) {
+      const id = calcIdOf(entry.ref);
+      const index = id === undefined ? -1 : calcIds.indexOf(id);
+      if (index >= 0) {
+        out.push({
+          calculation: index,
+          ...(entry.ref.perUnit ? { perUnit: true as const } : {}),
+          color: entry.color,
+        });
+      }
+      continue;
+    }
     const index = caseIds.indexOf(entry.ref.caseId);
     if (index >= 0) out.push({ case: index, ref: storedRef(entry.ref), color: entry.color });
   }
@@ -1270,18 +1390,31 @@ export function savePins(
 
 /**
  * Saved pins resolved against the Cases a restore made (index i is the Case
- * from `manifest.cases[i]`): the ONE place a saved pin meets a live id.
+ * from `manifest.cases[i]`): the ONE place a saved pin meets a live id. A
+ * Calculation pin is rebuilt by `calcRefOf` from its index; a Case pin whose
+ * ref claims to be a Calculation is skipped, since it would take a
+ * Calculation pin's row id and draw one series twice.
  */
 export function restorePins(
   saved: readonly SavedPin[],
   cases: readonly { readonly id: string }[],
+  calcRefOf: (index: number, perUnit: boolean) => BrowseRowRef | undefined = () => undefined,
 ): SelectionEntry[] {
   const out: SelectionEntry[] = [];
   for (const pin of saved) {
-    const owner = cases[pin.case];
-    if (!owner) continue;
-    const ref = { ...pin.ref, caseId: owner.id };
-    out.push({ ref: withRowId(ref), color: pin.color });
+    if (typeof pin !== 'object' || pin === null) continue;
+    const named = (pin as { calculation?: unknown }).calculation;
+    if (named !== undefined) {
+      if (typeof named !== 'number' || !Number.isInteger(named)) continue;
+      const ref = calcRefOf(named, (pin as SavedCalculationPin).perUnit === true);
+      if (ref) out.push({ ref, color: pin.color });
+      continue;
+    }
+    const casePin = pin as SavedCasePin;
+    const owner = cases[casePin.case];
+    if (!owner || casePin.ref?.kind === CALC_KIND) continue;
+    const ref = { ...casePin.ref, caseId: owner.id };
+    out.push({ ref: withRowId(ref), color: casePin.color });
   }
   return out;
 }

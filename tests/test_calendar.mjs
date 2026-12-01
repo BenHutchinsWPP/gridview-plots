@@ -28,6 +28,8 @@ const {
   isLeapYear,
   isPhantomDay,
   realHours,
+  yearHours,
+  mostRealHours,
 } = await import('../src/model/calendar.ts');
 const { areasIn } = await import('../src/tables/area/groupings.ts');
 const {
@@ -206,6 +208,24 @@ check('realHours counts real hours, never slots', () => {
   assert.equal(realHours(2034, 3), 26304);
   assert.equal(realHours(2100, 1), 8760);
   assert.equal(realHours(2000, 1), 8784);
+});
+
+check('a leap year that skips Feb 29 counts 8,760', () => {
+  assert.equal(yearHours(2036, true), 8760);
+  assert.equal(yearHours(2036), 8784);
+  assert.equal(yearHours(2035, true), 8760);
+  assert.equal(realHours(2035, 3, true), 26280);
+  assert.equal(realHours(2035, 3), 26304);
+  const skipping = { firstYear: 2036, numYears: 1, skipsLeapDay: true };
+  assert.equal(mostRealHours([skipping]), 8760);
+  assert.equal(mostRealHours([skipping, { firstYear: 2036, numYears: 1 }]), 8784);
+  assert.equal(
+    mostRealHours([
+      { firstYear: 2035, numYears: 1 },
+      { firstYear: 2036, numYears: 1 },
+    ]),
+    8784,
+  );
 });
 
 check('the slot tables span 366 days with Feb 29 at day 59', () => {

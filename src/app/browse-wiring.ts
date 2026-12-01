@@ -9,14 +9,27 @@
 // are the root's, handed in; this holds only the Selected tab's answers for
 // one pin set, a cache rebuilt whenever the pins or the tables move.
 
+import busRules from '../../data/bus/quantity-rules.json' with { type: 'json' };
+import generatorRules from '../../data/generator/quantity-rules.json' with { type: 'json' };
+import interfaceRules from '../../data/interface/quantity-rules.json' with { type: 'json' };
+import { CALC_KIND, CALC_TAB_ID, calcSlotKey } from '../calc/ids';
+import type { Calculation } from '../calc/model';
+import type { OperandCatalog, PickObject, PickVariable } from '../calc/ui/catalog';
+import { mergeUnitChoices, type UnitChoice, type UnitRuleIn } from '../calc/units';
 import type { RankMemo } from '../kernels';
 import type { LookupTable, LookupVariant } from '../lookups/types';
 import type { RangeLimits } from '../series/range';
 import type { AreaQuery } from '../tables/area/types';
+import { areasIn, groupingNames } from '../tables/area/groupings';
 import { combinesAcrossAreas, groupsRefusal as areaGroupsRefusal } from '../tables/area/rules';
 import { declareAreaTabs } from '../tables/area/ui/browse';
 import { areaAnswers } from '../tables/area/ui/retarget';
-import { combinesAcrossBuses, groupsRefusal as busGroupsRefusal } from '../tables/bus/rules';
+import { BUS_GROUP_BY, busesInGroup, busGroupNames } from '../tables/bus/groups';
+import {
+  busLabel,
+  combinesAcrossBuses,
+  groupsRefusal as busGroupsRefusal,
+} from '../tables/bus/rules';
 import { declareBusTabs } from '../tables/bus/ui/browse';
 import { busAnswers } from '../tables/bus/ui/retarget';
 import { derivedAttribute } from '../tables/generator/derived';
@@ -24,19 +37,31 @@ import {
   combinesAcrossGenerators,
   groupsRefusal as generatorGroupsRefusal,
 } from '../tables/generator/rules';
+import { GENERATOR_GROUP_BY, generatorGroupNames, unitsInGroup } from '../tables/generator/groups';
 import { declareGeneratorTabs } from '../tables/generator/ui/browse';
 import { generatorAnswers } from '../tables/generator/ui/retarget';
 import {
   combinesAcrossInterfaces,
   groupsRefusal as interfaceGroupsRefusal,
 } from '../tables/interface/rules';
+import {
+  INTERFACE_GROUP_BY,
+  interfaceGroupNames,
+  membersOfGroup,
+} from '../tables/interface/groups';
 import { declareInterfaceTabs } from '../tables/interface/ui/browse';
 import { interfaceAnswers } from '../tables/interface/ui/retarget';
-import type { BrowseRowRef, SelectionEntry } from '../ui/browse-model';
+import type { AreaTable } from '../tables/area/types';
+import type { BusTable } from '../tables/bus/types';
+import type { GeneratorTable } from '../tables/generator/types';
+import type { InterfaceTable } from '../tables/interface/types';
+import { withRowId, type BrowseRowRef, type SelectionEntry } from '../ui/browse-model';
 import { carriedVariable, pairTabs } from '../ui/browse-strip';
+import type { DeclaredTab } from './browse-tabs';
 import type {
   BrowseDrawer,
   BrowseDrawerHandlers,
+  BrowseTabSource,
   HourlyDownload,
   SwitchAnswers,
 } from '../ui/browse-drawer';
@@ -59,6 +84,18 @@ import {
 import { identityOf, type BrowseKindRow, type BrowseScopes } from './browse-scope';
 import type { CaseViews } from './case-views';
 import type { GroupedKind, GroupEditing } from './group-editing';
+
+let unitList: readonly UnitChoice[] | undefined;
+/** The units a Calculation may carry: what the kinds' rule files know, merged
+ * once, then "ratio, no unit". Area's ratio is that last entry. */
+export function unitChoices(): readonly UnitChoice[] {
+  unitList ??= mergeUnitChoices([
+    busRules.units as readonly UnitRuleIn[],
+    generatorRules.units as readonly UnitRuleIn[],
+    interfaceRules.units as readonly UnitRuleIn[],
+  ]);
+  return unitList;
+}
 
 /** Tabs that show one variable two ways (entity and groups), each naming the
  * other, so a variable picked on one is what the other shows. */
@@ -110,6 +147,102 @@ function retargetOf<D extends BrowseKindRow['data']>(
   };
 }
 
+/** Calculations as the switch sees them: one table each, in no Case, whose
+ * one quantity is its unit. A Calculation pin never moves its variable or
+ * Case, but "% of range" reads its unit from here. */
+export function calculationRetarget(calcs: readonly Calculation[]): KindRetarget {
+  return {
+    rows: calcs.map((calc) => ({
+      caseId: '',
+      slotKey: calcSlotKey(calc.id),
+      data: { quantity: calc.unit },
+    })),
+    subjectIn(ref) {
+      const index = calcs.findIndex((calc) => calcSlotKey(calc.id) === ref.slotKey);
+      return index < 0 ? null : { axisIndex: index };
+    },
+    unitOf: (_variable, data) => data.quantity ?? '',
+    combines: () => false,
+  };
+}
+
+/** What the Calculation editor's picker needs from each kind that only the
+ * kind knows: its tab label, its entities with presence, and its authored
+ * groups. Every answer about a SERIES (has data, unit, sums) comes from the
+ * kind's retarget answers, the ones the Selected tab switches by. */
+interface PickKind {
+  readonly kind: string;
+  readonly label: string;
+  /** The `groupBy` its groups tab builds its rows with, so an operand's row id
+   * is that tab's. */
+  readonly groupBy: string;
+  entities(data: unknown): readonly { key: string; label?: string; present: boolean }[];
+  entityOf(key: string): string | number;
+  groupNames(): readonly string[];
+  membersIn(group: string): number;
+}
+
+const PICK_KINDS: readonly PickKind[] = [
+  {
+    kind: 'area',
+    label: 'Area',
+    groupBy: 'Group',
+    entities(data) {
+      const table = data as AreaTable;
+      const width = table.metrics.length;
+      return table.areas.map((area, i) => ({
+        key: area,
+        present: table.presence.subarray(i * width, (i + 1) * width).some((byte) => byte === 1),
+      }));
+    },
+    entityOf: (key) => key,
+    groupNames: groupingNames,
+    membersIn: (group) => areasIn(group).length,
+  },
+  {
+    kind: 'generator',
+    label: 'Generator',
+    groupBy: GENERATOR_GROUP_BY,
+    entities(data) {
+      const table = data as GeneratorTable;
+      return table.generators.map((name, i) => ({ key: name, present: table.presence[i] === 1 }));
+    },
+    entityOf: (key) => key,
+    groupNames: generatorGroupNames,
+    membersIn: (group) => unitsInGroup(group).length,
+  },
+  {
+    kind: 'bus',
+    label: 'Bus',
+    groupBy: BUS_GROUP_BY,
+    entities(data) {
+      const table = data as BusTable;
+      return Array.from(table.buses, (id, i) => ({
+        key: String(id),
+        label: busLabel(table.names[i] ?? '', id),
+        present: table.presence[i] === 1,
+      }));
+    },
+    entityOf: (key) => Number(key),
+    groupNames: busGroupNames,
+    membersIn: (group) => busesInGroup(group).length,
+  },
+  {
+    kind: 'interface',
+    label: 'Interface',
+    groupBy: INTERFACE_GROUP_BY,
+    entities(data) {
+      const table = data as InterfaceTable;
+      return table.interfaces.map((name, i) => ({ key: name, present: table.presence[i] === 1 }));
+    },
+    entityOf: (key) => key,
+    groupNames: interfaceGroupNames,
+    membersIn: (group) => membersOfGroup(group).length,
+  },
+];
+
+const GROUPS_SUFFIX = '-groups';
+
 export interface BrowseWiringHost {
   views: CaseViews;
   /** The drawer's per-kind variable memory and the scoping over it. */
@@ -143,6 +276,12 @@ export interface BrowseWiringHost {
   >;
   /** Area's editor, whose groupings are the root's own. */
   editAreaGroups(): void;
+  /** The session's Calculations, in store order (a row's `axisIndex`). */
+  calculations(): readonly Calculation[];
+  /** The Calculations tab, declared by the root's Calculations half. */
+  calculationTab(): DeclaredTab<BrowseTabSource['build']>;
+  /** A button on the Calculations tab or in one of its rows. */
+  actCalculation(actionId: string, ref?: BrowseRowRef): void;
 }
 
 export function createBrowseWiring(host: BrowseWiringHost) {
@@ -156,6 +295,156 @@ export function createBrowseWiring(host: BrowseWiringHost) {
       bus: retargetOf('bus', views.busRows(), busAnswers),
       generator: retargetOf('generator', views.generatorRows(), generatorAnswers),
       interface: retargetOf('interface', views.interfaceRows(), interfaceAnswers),
+      [CALC_KIND]: calculationRetarget(host.calculations()),
+    };
+  }
+
+  /** What the Calculation editor may pick: the Cases, each one's kind tabs,
+   * their objects and the variables each answers for. Built over the same
+   * retarget answers the Selected tab switches by, so an operand is exactly a
+   * row some tab builds, and a group is named, never frozen to its members. */
+  function operandCatalog(): OperandCatalog {
+    // Every method reads the loaded tables itself: a catalog kept while a drop
+    // or a group edit happens never mixes old tables with new groups.
+    const rowsIn = (kind: string, caseId: string) =>
+      (pinRetargets()[kind]?.rows ?? []).filter((row) => row.caseId === caseId);
+    /** The kind a tab id belongs to, and whether it is the groups tab. */
+    const tabOf = (tableId: string) => {
+      const group = tableId.endsWith(GROUPS_SUFFIX);
+      const kind = PICK_KINDS.find(
+        (entry) => entry.kind === (group ? tableId.slice(0, -GROUPS_SUFFIX.length) : tableId),
+      );
+      return kind === undefined ? undefined : { kind, group };
+    };
+    const tableLabel = (kind: string, group: boolean) => {
+      const label = PICK_KINDS.find((entry) => entry.kind === kind)?.label ?? kind;
+      return group ? `${label} Groups` : label;
+    };
+
+    /** What an object answers in a Case: its variables, and when there are
+     * none, why. A quantity two tables of the Case hold is listed once, with a
+     * refusal, since its operand would name only one of them. */
+    function answers(
+      caseId: string,
+      tableId: string,
+      objectKey: string,
+    ): { list: PickVariable[]; refusal?: string } {
+      const tab = tabOf(tableId);
+      const owner = views.caseChoices().find((entry) => entry.id === caseId);
+      const retarget = tab === undefined ? undefined : pinRetargets()[tab.kind.kind];
+      if (tab === undefined || owner === undefined || retarget === undefined) return { list: [] };
+      const entity = tab.group ? objectKey : tab.kind.entityOf(objectKey);
+      const quantitiesOf = (data: (typeof retarget.rows)[number]['data']) =>
+        data.metrics ?? (data.quantity ? [data.quantity] : []);
+      const rows = retarget.rows.filter((row) => row.caseId === caseId);
+      const list: PickVariable[] = [];
+      let refused: string | undefined;
+      let summable = false;
+      for (const row of rows) {
+        for (const variable of quantitiesOf(row.data)) {
+          if (tab.group && !retarget.combines(variable, row.data)) {
+            refused ??= TAB_REFUSALS[tableId]?.(variable);
+            continue;
+          }
+          summable = true;
+          const probe = withRowId({
+            kind: tab.kind.kind,
+            caseId,
+            slotKey: row.slotKey,
+            entity,
+            variable,
+            unit: '',
+            axisIndex: -1,
+            ...(tab.group ? { groupBy: tab.kind.groupBy, groupValue: objectKey } : {}),
+          });
+          const at = retarget.subjectIn(probe, row.data, variable);
+          if (at === null) continue;
+          if (list.some((entry) => entry.variable === variable)) continue;
+          const unit = retarget.unitOf(variable, row.data);
+          const holders = rows.filter((other) => quantitiesOf(other.data).includes(variable));
+          list.push({
+            variable,
+            unit,
+            operand: {
+              caseId,
+              caseName: owner.name,
+              kind: tab.kind.kind,
+              slotKey: row.slotKey,
+              variable,
+              unit,
+              entity,
+              ...(at.label !== undefined && !tab.group ? { label: at.label } : {}),
+              ...(tab.group ? { groupBy: tab.kind.groupBy, groupValue: objectKey } : {}),
+            },
+            ...(holders.length > 1
+              ? {
+                  refusal: `${variable} is held by more than one ${tab.kind.label} table in this Case, so it names no one series.`,
+                }
+              : {}),
+          });
+        }
+      }
+      if (list.length > 0 || !tab.group) return { list };
+      return {
+        list,
+        refusal:
+          refused !== undefined && !summable
+            ? refused
+            : `No member of ${objectKey} has data in this Case.`,
+      };
+    }
+
+    return {
+      cases: () =>
+        views.caseChoices().map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          label: entry.label,
+          span: views.spanOfCase(entry.id),
+        })),
+      tables(caseId) {
+        const out: { id: string; label: string }[] = [];
+        for (const pick of PICK_KINDS) {
+          if (rowsIn(pick.kind, caseId).length === 0) continue;
+          out.push({ id: pick.kind, label: pick.label });
+          if (pick.groupNames().length > 0) {
+            out.push({ id: pick.kind + GROUPS_SUFFIX, label: `${pick.label} Groups` });
+          }
+        }
+        return out;
+      },
+      objects(caseId, tableId) {
+        const tab = tabOf(tableId);
+        if (tab === undefined) return [];
+        if (tab.group) {
+          return tab.kind.groupNames().map<PickObject>((name) => {
+            const n = tab.kind.membersIn(name);
+            const { refusal } = answers(caseId, tableId, name);
+            return {
+              key: name,
+              label: name,
+              group: true,
+              detail: `${n} member${n === 1 ? '' : 's'}`,
+              ...(refusal !== undefined ? { refusal } : {}),
+            };
+          });
+        }
+        const seen = new Map<string, PickObject>();
+        for (const row of rowsIn(tab.kind.kind, caseId)) {
+          for (const entity of tab.kind.entities(row.data)) {
+            if (entity.present && !seen.has(entity.key)) {
+              seen.set(entity.key, {
+                key: entity.key,
+                label: entity.label ?? entity.key,
+                group: false,
+              });
+            }
+          }
+        }
+        return [...seen.values()];
+      },
+      variables: (caseId, tableId, objectKey) => answers(caseId, tableId, objectKey).list,
+      tableLabel,
     };
   }
 
@@ -187,7 +476,11 @@ export function createBrowseWiring(host: BrowseWiringHost) {
     // Labels too: a rename in Contents relabels the Case options.
     const cases = views.caseChoices();
     const named = cases.map((entry) => `${entry.id}=${entry.label}`).join(',');
-    const key = `${signature}\u0001${tables}\u0001${named}`;
+    const calcs = host
+      .calculations()
+      .map((calc) => `${calc.id}=${calc.unit}`)
+      .join(',');
+    const key = `${signature}\u0001${tables}\u0001${named}\u0001${calcs}`;
     if (selectedSwitches?.pins !== pinned || selectedSwitches.key !== key) {
       const refs = pinned.map((entry) => entry.ref);
       const kinds = pinRetargets();
@@ -267,6 +560,7 @@ export function createBrowseWiring(host: BrowseWiringHost) {
         host.busMemberships(),
       ),
       ...declareInterfaceTabs(iface, ifaceGroups, browseScratch, browseRanks, host.interfaceRange),
+      host.calculationTab(),
     ];
     // The strip shows each kind and its groups as one tab, so each side names
     // the other; the kinds' own declarations keep their ids and labels.
@@ -312,6 +606,10 @@ export function createBrowseWiring(host: BrowseWiringHost) {
     },
     onAction(tabId, actionId, shown) {
       const { editors } = host;
+      if (tabId === CALC_TAB_ID) {
+        host.actCalculation(actionId);
+        return;
+      }
       if (actionId === 'add-shown-to-group') {
         // Routed by the tab it was clicked on, never by the rows: two kinds
         // offer this button and a row's `kind` is the only other thing that
@@ -338,6 +636,9 @@ export function createBrowseWiring(host: BrowseWiringHost) {
       }
       host.editAreaGroups();
     },
+    onRowAction(tabId, actionId, ref) {
+      if (tabId === CALC_TAB_ID) host.actCalculation(actionId, ref);
+    },
     onSelectedVariableChange(variable) {
       const browseDrawer = host.drawer();
       const next = retargetVariable(browseDrawer.selection(), variable, pinRetargets());
@@ -345,6 +646,7 @@ export function createBrowseWiring(host: BrowseWiringHost) {
       // next tick matches the pins. An entity tab's id is its kind's name.
       // Set before the pins land: that is the one render.
       for (const kind of new Set(next.map((entry) => entry.ref.kind))) {
+        if (kind === CALC_KIND) continue;
         for (const tab of [kind, PAIRED_TABS[kind]]) {
           if (tab !== undefined && browse.offered(tab, variable)) browse.set(tab, variable);
         }
@@ -402,6 +704,7 @@ export function createBrowseWiring(host: BrowseWiringHost) {
 
   return {
     handlers,
+    operandCatalog,
     declareTabs: declareBrowseTabs,
     /** The Selected tab's switches for the drawer's current build. */
     switches: switchesFor,

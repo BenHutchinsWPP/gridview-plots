@@ -271,6 +271,18 @@ const spanInput = (over = {}) => ({ spanOf: () => ({ firstYear: 2035, numYears: 
 }
 
 {
+  // A series that skips Feb 29 counts each leap year it draws as 8,760.
+  const years = { firstYear: 2035, numYears: 3, skipsLeapDay: true };
+  const skipping = { ...spanSeries, facets: { years } };
+  const { host } = stubHost();
+  const pane = createHeatmapAdapter(host);
+  pane.draw(frameOf([skipping], spanInput({ spanOf: () => years })));
+  assert.equal(pane.figure.capture().capture.realHours, 3 * 8760);
+  pane.draw(frameOf([skipping], spanInput({ spanOf: () => years, years: new Set([2036]) })));
+  assert.equal(pane.figure.capture().capture.realHours, 8760);
+}
+
+{
   // Ten years leave a 300px pane under a pixel an hour: refused, by banner.
   const { host, record } = stubHost();
   const pane = createHeatmapAdapter(host);

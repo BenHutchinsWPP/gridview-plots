@@ -96,7 +96,8 @@ export function computeBoxes(
   // calendar dimension pools every year it holds.
   const calendars = new Map<string, Uint32Array>();
   const spanOfLine = (entry: CaseSeries): YearSpan =>
-    entry.spec?.caseId ? spanOf(entry.spec.caseId) : { firstYear: NO_YEAR, numYears: 1 };
+    entry.span ??
+    (entry.spec?.caseId ? spanOf(entry.spec.caseId) : { firstYear: NO_YEAR, numYears: 1 });
   const calendarOf = ({ firstYear, numYears }: YearSpan): Uint32Array => {
     const key = `${firstYear}:${numYears}`;
     let calendar = calendars.get(key);

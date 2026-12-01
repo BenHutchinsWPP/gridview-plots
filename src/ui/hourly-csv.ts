@@ -228,7 +228,7 @@ function keyFields(entry: HourlyEntry, withYears: boolean): [string, string][] {
         : String(span.firstYear);
   return [
     ['Kind', kindNoun(facets.kind)],
-    ['Case', facets.caseLabel],
+    ['Case', orNone(facets.caseLabel)],
     ['Subject', facets.subject],
     ['Group-by', orNone(facets.groupBy)],
     [

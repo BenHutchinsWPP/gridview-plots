@@ -75,8 +75,9 @@ export interface SaveRestoreHost {
   dropCaseBuffers(caseId: string): void;
   /** What a bundle carries besides the Cases, read once per save. */
   contents(): BundleContents;
-  /** Put the bundle's view back onto the Cases it made: axis, pins, panes. */
-  restoreView(loaded: RestoredBundle, made: readonly MadeCase[]): void;
+  /** Put the bundle's view back onto the Cases it made: axis, pins, panes.
+   * Returns its notes. */
+  restoreView(loaded: RestoredBundle, made: readonly MadeCase[]): readonly string[] | void;
   /** Adopt the bundle's group maps, adding each input to `taken` once its
    * map is in effect, so a throw part-way leaves the landed ones taken.
    * Returns the notes. */
@@ -309,6 +310,7 @@ export function createSaveRestore(host: SaveRestoreHost) {
           );
           return;
         }
+        const saveWarnings = contents.calculations?.warnings ?? [];
         try {
           await host.storage.saveBundle(
             loaded,
@@ -325,12 +327,14 @@ export function createSaveRestore(host: SaveRestoreHost) {
             `Saved ${saved} to ${filename}. Could not also keep a copy in this browser: ` +
               `${messageOf(error).replace(/\.$/, '')}. Load… here will not have this save; ` +
               `drop the .gvmb file in to restore it.`,
+            ...saveWarnings,
           ]);
           return;
         }
         host.say('session', [
           `Saved ${saved} to ${filename}, and to this browser's origin-private storage for the ` +
             `Load button. Drop the .gvmb file back in to restore it anywhere.`,
+          ...saveWarnings,
         ]);
       } finally {
         host.setBusy(null);

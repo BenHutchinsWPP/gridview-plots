@@ -692,7 +692,7 @@ const pin = (ref) => ({ ref, color: '#000', dashed: false });
     {
       resolve: (ref) => resolveDraw(exportCtx, pin(ref)),
       // Every table here states 2035: long writes no Feb 29 rows for it.
-      spanOfCase: () => ({ firstYear: 2035, numYears: 1 }),
+      spanOfRow: () => ({ firstYear: 2035, numYears: 1 }),
       progress: () => {},
       nextFrame: async () => {},
       confirm: async () => true,
