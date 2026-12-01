@@ -1739,6 +1739,20 @@ console.log(
   );
   assert.ok(template.includes('data-el="filters-on"'), 'its title carries the filters that are on');
   console.log('ok - the Filters fold to a title that still names the filters that are on');
+  // Each filter folds on its own, its label the fold line and its clear on
+  // it, so a put-away filter still shows it is set.
+  const groups = [
+    ...template.matchAll(
+      /<details[^>]*class="filter-group filter-collapsible" open[^>]*>\s*<summary class="filter-label">[^<]+(?:&amp;[^<]+)?<button[^>]*class="filter-clear"/g,
+    ),
+  ];
+  assert.equal(groups.length, 6, 'Years, Months & days, Hour, Day, Season and TOU each fold');
+  assert.ok(!template.includes('<div class="filter-group"'), 'no filter is left unfoldable');
+  assert.ok(
+    read('src/ui/filter-rail.ts').includes('event.preventDefault();'),
+    'a clear on the fold line does not also fold it',
+  );
+  console.log('ok - each filter folds on its own, with its clear on the fold line');
 }
 
 // The Years chips are the loaded Cases' years, above the dates (the coarsest
@@ -1749,7 +1763,11 @@ console.log(
   const yearAt = template.indexOf('data-el="year-group"');
   assert.ok(yearAt >= 0, 'the rail has a Years group');
   assert.ok(yearAt < template.indexOf('data-el="date-strip"'), 'above Months & days');
-  assert.match(template, /data-el="year-group" class="filter-group" hidden>/, 'hidden until shown');
+  assert.match(
+    template,
+    /data-el="year-group" class="filter-group filter-collapsible" open hidden>/,
+    'hidden until shown',
+  );
   assert.ok(template.includes('data-el="year-chips"'), 'holding the year chips');
   assert.ok(template.includes('data-filter="years"'), 'with its own clear');
 
@@ -1826,8 +1844,13 @@ console.log(
   assert.deepEqual(patches.pop(), { years: null }, 'and adding it back is every year: no filter');
 
   clear.disabled = false;
-  root.querySelector('[data-el="filters-section"]').fire('click', { target: clear });
+  let folded = true;
+  root.querySelector('[data-el="filters-section"]').fire('click', {
+    target: clear,
+    preventDefault: () => (folded = false),
+  });
   assert.deepEqual(patches.pop(), { years: null }, "the group's clear");
+  assert.equal(folded, false, 'the clear keeps its click from folding the group');
 
   // Unloading a Case: main.ts prunes the filter to the years still loaded.
   const chosen = new Set([2035, 2037]);

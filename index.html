@@ -144,43 +144,44 @@
     <div data-el="left-rail" class="left-rail">
       <!-- FILTERS Section: collapsible, so the slicers below can be reached
            without scrolling past it. Collapsed, its title still names the
-           filters that are on. -->
+           filters that are on. Each filter folds on its own too, so one
+           never used can be put away; its clear stays on the folded line. -->
       <details data-el="filters-section" class="rail-section rail-collapsible" open>
         <summary class="rail-section-title">FILTERS <span data-el="filters-on" class="rail-section-on"></span></summary>
 
         <!-- The loaded years, shown only when there are two: src/ui/filter-rail.ts. -->
-        <div data-el="year-group" class="filter-group" hidden>
-          <label class="filter-label">Years<button type="button" class="filter-clear" data-filter="years" title="Clear the years">clear</button></label>
+        <details data-el="year-group" class="filter-group filter-collapsible" open hidden>
+          <summary class="filter-label">Years<button type="button" class="filter-clear" data-filter="years" title="Clear the years">clear</button></summary>
           <div data-el="year-chips" class="chip-grid"></div>
-        </div>
+        </details>
 
         <!-- One run of days, the same hours in every Case: src/ui/date-strip.ts. -->
-        <div class="filter-group">
-          <label class="filter-label">Months &amp; days<button type="button" class="filter-clear" data-filter="dates" title="Clear the dates">clear</button></label>
+        <details class="filter-group filter-collapsible" open>
+          <summary class="filter-label">Months &amp; days<button type="button" class="filter-clear" data-filter="dates" title="Clear the dates">clear</button></summary>
           <div data-el="date-strip"></div>
-        </div>
+        </details>
 
-        <div class="filter-group">
-          <label class="filter-label">Hour<button type="button" class="filter-clear" data-filter="hoursOfDay" title="Clear the hour filter">clear</button></label>
+        <details class="filter-group filter-collapsible" open>
+          <summary class="filter-label">Hour<button type="button" class="filter-clear" data-filter="hoursOfDay" title="Clear the hour filter">clear</button></summary>
           <div data-el="hour-chips" class="chip-grid"></div>
-        </div>
+        </details>
 
-        <div class="filter-group">
-          <label class="filter-label">Day<button type="button" class="filter-clear" data-filter="daysOfWeek" title="Clear the day filter">clear</button></label>
+        <details class="filter-group filter-collapsible" open>
+          <summary class="filter-label">Day<button type="button" class="filter-clear" data-filter="daysOfWeek" title="Clear the day filter">clear</button></summary>
           <div data-el="day-chips" class="chip-grid"></div>
-        </div>
+        </details>
 
-        <div class="filter-group">
-          <label class="filter-label">Season<button type="button" class="filter-clear" data-filter="seasons" title="Clear the season filter">clear</button></label>
+        <details class="filter-group filter-collapsible" open>
+          <summary class="filter-label">Season<button type="button" class="filter-clear" data-filter="seasons" title="Clear the season filter">clear</button></summary>
           <div data-el="season-chips" class="chip-grid"></div>
-        </div>
+        </details>
 
         <!-- Hidden to give the rail its room: TOU went unused. It still
              renders and filters, so removing `hidden` brings it back. -->
-        <div class="filter-group" hidden>
-          <label class="filter-label">TOU<button type="button" class="filter-clear" data-filter="tou" title="Clear the tou filter">clear</button></label>
+        <details class="filter-group filter-collapsible" open hidden>
+          <summary class="filter-label">TOU<button type="button" class="filter-clear" data-filter="tou" title="Clear the tou filter">clear</button></summary>
           <div data-el="tou-chips" class="chip-grid"></div>
-        </div>
+        </details>
 
         <button data-el="reset-filters-btn" class="btn btn-reset">Clear all filters <span class="btn-key">R</span></button>
       </details>

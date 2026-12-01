@@ -563,6 +563,37 @@ body.is-busy {
   color: var(--color-text-primary);
 }
 
+/* A filter that folds to its label, as the Filters section does to its
+   title. Its clear stays on the folded line, enabled while the filter is
+   set, so a put-away filter that is still on says so. */
+.gv-section .filter-collapsible > summary {
+  justify-content: flex-start;
+  gap: 4px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.gv-section .filter-collapsible > summary::-webkit-details-marker {
+  display: none;
+}
+.gv-section .filter-collapsible > summary::before {
+  content: '▾';
+  width: 10px;
+  color: var(--color-text-secondary);
+}
+.gv-section .filter-collapsible:not([open]) > summary::before {
+  content: '▸';
+}
+.gv-section .filter-collapsible:not([open]) > summary {
+  margin-bottom: 0;
+}
+.gv-section .filter-collapsible > summary:hover {
+  color: var(--color-accent);
+}
+.gv-section .filter-collapsible > summary .filter-clear {
+  margin-left: auto;
+}
+
 /* A text control, not a boxed button: it acts on the label beside it. */
 .gv-section .filter-clear {
   margin-left: 8px;

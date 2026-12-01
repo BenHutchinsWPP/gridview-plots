@@ -93,7 +93,10 @@ export function createFilterRail(
   const filtersOn = within(root, '[data-el="filters-on"]');
   filtersSection.addEventListener('click', (event) => {
     const key = (event.target as HTMLElement).closest<HTMLElement>('.filter-clear')?.dataset.filter;
-    if (key) onFiltersChange({ [key]: null } as Partial<Filters>);
+    if (!key) return;
+    // The clear sits on its filter's fold line: it clears, and folds nothing.
+    event.preventDefault();
+    onFiltersChange({ [key]: null } as Partial<Filters>);
   });
 
   return {
