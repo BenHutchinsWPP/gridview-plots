@@ -17,7 +17,7 @@
 import { within } from './dom';
 import { browseDescriptor, browseTableCsv } from './browse-csv';
 import { longNote, wideColumnCount, wideWithheld, type HourlyLayout } from './hourly-csv';
-import type { YearSpan } from '../model/calendar';
+import { YEARLESS, type YearSpan } from '../model/calendar';
 import type { Filters } from '../model/types';
 import {
   rememberModes,
@@ -307,7 +307,7 @@ export function createBrowseDrawer(
       tou: null,
     },
     caseLabel: (caseId) => caseId,
-    spanOfRow: () => ({ firstYear: 0, numYears: 1 }),
+    spanOfRow: () => YEARLESS,
     selectedVariable: () => ({ variables: [], variable: '' }),
     selectedPercent: () => ({ on: false, next: true }),
     selectedCase: () => ({ cases: [], caseId: '' }),
@@ -805,8 +805,8 @@ export function createBrowseDrawer(
           const at = listed.get(refs[row].id);
           const column = at && tabIndex(at.tab).columns.get(stat.key);
           if (column) return cellClassOf(column, at!.row);
-          // As a kind tab classes its stats: the hours a count, a % pin a ratio.
-          if (isCountStat(stat.key)) return 'count';
+          // As a kind tab classes its stats: the hours as hours, a % pin a ratio.
+          if (isCountStat(stat.key)) return 'hours';
           return refs[row].perUnit ? 'ratio' : 'quantity';
         },
         value: (row: number) => {

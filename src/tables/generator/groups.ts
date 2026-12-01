@@ -17,7 +17,7 @@
 // Membership is many-to-many, so summing group sizes double-counts the fleet;
 // nothing here reports a summed membership.
 
-import { splitCsvLine } from '../../lookups/parse';
+import { guardCell, splitCsvLine, unguardCell } from '../../lookups/parse';
 import { directionOf, directionSpellings, signCell } from '../../lookups/direction';
 import type { Direction } from '../../lookups/direction';
 import { reverseMemberships } from '../../lookups/memberships';
@@ -96,7 +96,7 @@ export function editorCsvShape(withIdentifiers: boolean, signed = false): Editor
   if (!withIdentifiers) {
     return {
       columns: [nameColumn, EDITOR_MAPPING.groupColumn, ...tailColumn],
-      row: (name, _identifiers, group, direction) => [name, group, ...tail(direction)],
+      row: (name, _identifiers, group, direction) => [guardCell(name), group, ...tail(direction)],
       keptRow: () => {
         throw new Error(
           'A kept bus number and unit ID cannot be written to a file with no columns for them.',
@@ -107,13 +107,19 @@ export function editorCsvShape(withIdentifiers: boolean, signed = false): Editor
   return {
     columns: [nameColumn, BUS_ID_COLUMN, UNIT_ID_COLUMN, EDITOR_MAPPING.groupColumn, ...tailColumn],
     row: (name, identifiers, group, direction) => [
-      name,
-      identifiers?.bus ?? '',
-      identifiers?.unit ?? '',
+      guardCell(name),
+      guardCell(identifiers?.bus ?? ''),
+      guardCell(identifiers?.unit ?? ''),
       group,
       ...tail(direction),
     ],
-    keptRow: (busId, unitId, group, direction) => ['', busId, unitId, group, ...tail(direction)],
+    keptRow: (busId, unitId, group, direction) => [
+      '',
+      guardCell(busId),
+      guardCell(unitId),
+      guardCell(group),
+      ...tail(direction),
+    ],
   };
 }
 
@@ -392,7 +398,7 @@ export function planGeneratorGroups(
   };
 
   for (let i = 1; i < lines.length; i++) {
-    const cells = splitCsvLine(lines[i]);
+    const cells = splitCsvLine(lines[i]).map(unguardCell);
     const group = (cells[groupAt] ?? '').trim();
     if (group === '') {
       countRefusal(refusals, 'A row has a blank group cell, so it names no group.');

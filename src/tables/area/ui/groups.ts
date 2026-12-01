@@ -24,6 +24,7 @@ import {
   isOffAxis,
   ALL_AREAS,
   EDITOR_CSV_HEADERS,
+  unguardPairs,
 } from '../groupings';
 import { signCell } from '../../../lookups/direction';
 import {
@@ -92,7 +93,7 @@ export function showGroupEditor(input: GroupEditorInput): Promise<EditorApplied<
       return null;
     },
     onLoadCsv(text, api) {
-      api.close(text);
+      api.close(unguardPairs(text));
     },
     result: (model) =>
       model.toCsv(

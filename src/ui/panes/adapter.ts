@@ -9,17 +9,26 @@
 // copied, the preview left out, the limits box read) must not drift apart
 // across seven adapters.
 
-import { NO_YEAR } from '../../app/boxes';
-import { YEAR_SLOT_HOURS, mostRealHours, yearHours, type YearSpan } from '../../model/calendar';
+import {
+  STAND_IN_YEAR,
+  statedFirstYear,
+  YEAR_SLOT_HOURS,
+  YEARLESS,
+  mostRealHours,
+  yearHours,
+  type YearSpan,
+} from '../../model/calendar';
 import type { DateSet } from '../../model/date-range';
 import type { FigureCapture, FigurePane } from '../../figure/build';
 import type { SeriesFacets } from '../../series/label';
 import type { CaseSeries, ChartsInput, DrawnLimit } from '../charts';
 
-/** A Case's first year, when it names one: not the stand-in a line with no
- * Case is counted under, which no date of its may print. */
-export function hasYear(year: number | undefined): year is number {
-  return year !== undefined && year !== NO_YEAR;
+/** The first year a line's span states, when it states one: not the
+ * stand-in a line with no Case year is counted under, which no date of its
+ * may print. */
+export function statedYearOf(input: ChartsInput, series: CaseSeries): number | undefined {
+  const span = input.spanOf?.(series);
+  return span && statedFirstYear(span);
 }
 
 /** A group of header controls a type shows. The pane owns the elements. */
@@ -163,7 +172,8 @@ export function figureShot(
   const { onlyOne, axis } = spec;
   const copied = (values: Float32Array, year: number | undefined): Float32Array =>
     axis ? placedOn(axis, values, axis.offsetOf(year)) : values.slice();
-  const shown = axis && hasYear(axis.origin) ? windowYears(axis, axis.origin, spec.xWindow) : null;
+  const shown =
+    axis && axis.origin !== undefined ? windowYears(axis, axis.origin, spec.xWindow) : null;
   const lines = spec.ordered.map((s, n) => ({
     name: s.name,
     facets: shown ? yearsShown(s.facets, shown) : s.facets,
@@ -172,7 +182,7 @@ export function figureShot(
     ...(onlyOne && n > 0 && s.values
       ? { values: null, refusal: onlyOne }
       : {
-          values: s.values ? copied(s.values, input.spanOf?.(s).firstYear) : null,
+          values: s.values ? copied(s.values, statedYearOf(input, s)) : null,
           refusal: s.refusal,
         }),
     warnings: [...s.warnings],
@@ -194,14 +204,14 @@ export function figureShot(
   // line or the preview is in no count.
   const spans = spec.ordered
     .filter((s, n) => lines[n].values !== null && !s.dashed)
-    .map((s) => input.spanOf?.(s) ?? { firstYear: NO_YEAR, numYears: 1 });
-  const counted = spans.length > 0 ? spans : [{ firstYear: NO_YEAR, numYears: 1 }];
+    .map((s) => input.spanOf?.(s) ?? YEARLESS);
+  const counted = spans.length > 0 ? spans : [YEARLESS];
   return {
     capture: {
       pane: spec.pane,
       lines,
       xWindow: spec.xWindow,
-      ...(axis && hasYear(axis.origin) ? { firstYear: axis.origin } : {}),
+      ...(axis && axis.origin !== undefined ? { firstYear: axis.origin } : {}),
       limits,
       realHours: axis ? axisRealHours(axis, counted, shown) : mostRealHours(counted),
       boxes: spec.boxes,
@@ -244,6 +254,11 @@ export function yearsShown(
   [first, last]: [number, number],
 ): SeriesFacets | undefined {
   if (!facets?.years) return facets;
+  // A yearless line names no year, whatever the window covers.
+  if (facets.years.yearless) {
+    const { years: _none, ...bare } = facets;
+    return bare;
+  }
   const from = Math.max(first, facets.years.firstYear);
   const to = Math.min(last, facets.years.firstYear + facets.years.numYears - 1);
   const { years: _span, ...rest } = facets;
@@ -315,7 +330,7 @@ function axisRealHours(
   const years = new Map<number, boolean>();
   for (const span of spans) {
     const skips = span.skipsLeapDay === true;
-    const first = hasYear(span.firstYear) ? span.firstYear : (axis.origin ?? NO_YEAR);
+    const first = statedFirstYear(span) ?? axis.origin ?? STAND_IN_YEAR;
     for (let n = 0; n < span.numYears; n++) {
       const year = first + n;
       if (!shown || (year >= shown[0] && year <= shown[1]))

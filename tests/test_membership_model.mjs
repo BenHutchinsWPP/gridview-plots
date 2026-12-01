@@ -25,6 +25,11 @@ const seed = () =>
     ]),
   );
 
+ok('toCsv guards nothing: Area Apply returns its text straight into the map', () => {
+  const model = new MembershipModel(new Map([['=Peak', ['-UNIT']]]));
+  assert.equal(model.toCsv('Name,Grouping'), 'Name,Grouping\n-UNIT,=Peak\n');
+});
+
 ok('the first group is selected, and its members come back in file order', () => {
   const model = seed();
   assert.equal(model.selected, 'River');
@@ -422,6 +427,31 @@ ok('a load that replaced the membership is the source, unedited', () => {
     source: { file: 'SAMPLE_groups.csv', editedInApp: false },
     changed: true,
   });
+});
+
+ok('a load still in progress counts as changed', () => {
+  const loads = new LoadTracker(seed());
+  loads.begin('SAMPLE_groups.csv');
+  assert.equal(loads.changed(), true);
+  loads.end('SAMPLE_groups.csv');
+  assert.equal(loads.changed(), false);
+});
+
+ok('changed() is false at open and after an undone edit, true after an edit, mark or load', () => {
+  const model = seed();
+  const loads = new LoadTracker(model);
+  assert.equal(loads.changed(), false);
+  model.add('SAMPLE_NEW');
+  assert.equal(loads.changed(), true);
+  model.remove('SAMPLE_NEW');
+  assert.equal(loads.changed(), false);
+  assert.equal(model.toggleMark('River', 'UNIT_A'), true);
+  assert.equal(loads.changed(), true);
+  const again = new LoadTracker(seed());
+  again.begin('SAMPLE_groups.csv');
+  again.replaced();
+  again.end('SAMPLE_groups.csv');
+  assert.equal(again.changed(), true);
 });
 
 ok('an edit between the load and Apply is "edited in app"; undoing it is not', () => {

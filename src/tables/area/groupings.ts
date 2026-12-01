@@ -14,6 +14,7 @@
 // for reference-list joins even when no Area table carries them.
 
 import { directionOf, signCell, signOf } from '../../lookups/direction';
+import { unguardCell } from '../../lookups/parse';
 import { reverseMemberships } from '../../lookups/memberships';
 /**
  * Every area, in the order the loaded data lists them. This is the cube's
@@ -64,7 +65,7 @@ interface PairRow {
  * A named column matches a header cell trimmed and case-blind. Throws, naming the line, on anything it cannot read, so a plausible wrong
  * map is never built.
  */
-function parsePairs(csv: string, direction: string | null | undefined): PairRow[] {
+function parsePairs(csv: string, direction: string | null | undefined, unguard = false): PairRow[] {
   if (typeof csv !== 'string') {
     throw new Error('The groupings are not CSV text — the mapping was left unchanged.');
   }
@@ -94,8 +95,10 @@ function parsePairs(csv: string, direction: string | null | undefined): PairRow[
   // lines[0] is the "Name,Grouping" header -- skip it.
   for (let i = 1; i < lines.length; i++) {
     const cells = lines[i].text.split(',');
-    const area = (cells[0] ?? '').trim();
-    const grouping = (cells[1] ?? '').trim();
+    const read = (cell: string | undefined): string =>
+      unguard ? unguardCell((cell ?? '').trim()) : (cell ?? '').trim();
+    const area = read(cells[0]);
+    const grouping = read(cells[1]);
     if (!area || !grouping) continue;
     let subtracted = false;
     if (column >= 0) {
@@ -234,14 +237,35 @@ function summarizeGroupings(axis: readonly string[]): GroupingSummary {
  * Replace group membership from a Groupings.csv the user supplied at runtime,
  * or from the editor.
  */
-export function setGroupings(csv: string, direction?: string | null): GroupingSummary {
-  const parsed = membershipFrom(parsePairs(csv, direction));
+export function setGroupings(
+  csv: string,
+  direction?: string | null,
+  options?: { unguard?: boolean },
+): GroupingSummary {
+  const parsed = membershipFrom(parsePairs(csv, direction, options?.unguard === true));
   if (parsed.members.size === 0) {
     throw new Error('That file has no Name,Grouping rows — the mapping was left unchanged.');
   }
   groupToAreas = parsed.members;
   subtractedIn = parsed.subtracted;
   return summarizeGroupings(AXIS);
+}
+
+/** A Groupings.csv with the one guard `guardCell` put on each Name and
+ * Grouping cell removed, for a file read from disk (a drop, the editor's Load
+ * CSV). Apply and bundles never take this: a real `'=x` name stays verbatim. */
+export function unguardPairs(text: string): string {
+  return text
+    .split('\n')
+    .map((line, i) =>
+      i === 0
+        ? line
+        : line
+            .split(',')
+            .map((cell) => unguardCell(cell.trim()))
+            .join(','),
+    )
+    .join('\n');
 }
 
 /** The current mapping back as a Groupings.csv: one row per (area, group)

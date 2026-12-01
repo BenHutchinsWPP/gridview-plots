@@ -59,6 +59,38 @@ export interface YearSpan {
   readonly numYears: number;
   /** A line that has no Feb 29 in its leap years: they count 8,760. */
   readonly skipsLeapDay?: true;
+  /** Nothing states a year: `firstYear` is `STAND_IN_YEAR`, counted on but
+   * never printed. Only `YEARLESS` sets it; a rebuild of a span from its
+   * fields drops it, and the stand-in then reads as a real year. */
+  readonly yearless?: true;
+}
+
+/**
+ * The calendar a series is counted on when nothing states its year -- a series
+ * with no `caseId`, or a case none of whose tables carries a year. Arithmetic
+ * only: whether a year is real is `yearless`, never this value, since a file
+ * may carry 2029 itself.
+ *
+ * Not any year will do: it decides whether the slot's Feb 29 is a real day.
+ * 2029 is not a leap year, so its Feb 29 is phantom and holds no hours, and
+ * its Jan 1 is a Monday as in 2024, so weekdays match 2024's through Feb 28.
+ * Beyond that it only picks the weekdays, which such a series has none of in
+ * truth, so it is one constant for every caller to share: the box plot and
+ * the interval pane would otherwise disagree about a Monday. Changing it
+ * moves the weekday of every series with no stated year.
+ */
+export const STAND_IN_YEAR = 2029;
+
+/** The span of a series with no stated year. */
+export const YEARLESS: YearSpan = Object.freeze({
+  firstYear: STAND_IN_YEAR,
+  numYears: 1,
+  yearless: true,
+});
+
+/** The first year a span states, `undefined` for a yearless one. */
+export function statedFirstYear(span: YearSpan): number | undefined {
+  return span.yearless ? undefined : span.firstYear;
 }
 
 /** The years a loaded table states, read structurally so a new kind takes

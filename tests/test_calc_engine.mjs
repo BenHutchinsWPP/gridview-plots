@@ -15,7 +15,7 @@ const { createCalculationEngine, calculationLine, calcMask, spanText, NO_FILTERS
 const { createCalculationStore } = await import('../src/calc/model.ts');
 const { parseFormula } = await import('../src/calc/expr.ts');
 const { createSeriesBuffers } = await import('../src/series/model.ts');
-const { FEB_29_HOUR, YEAR_SLOT_HOURS } = await import('../src/model/calendar.ts');
+const { FEB_29_HOUR, YEAR_SLOT_HOURS, YEARLESS } = await import('../src/model/calendar.ts');
 
 const checks = [];
 const ok = (name, fn) => checks.push([name, fn]);
@@ -747,6 +747,7 @@ ok('calcMask turns every Feb 29 off, and spanText', () => {
   }
   assert.equal(spanText({ firstYear: 2036, numYears: 1 }), '2036');
   assert.equal(spanText({ firstYear: 2035, numYears: 3 }), '2035–2037');
+  assert.equal(spanText(YEARLESS), 'no stated year');
   assert.ok(Object.isFrozen(NO_FILTERS));
 });
 

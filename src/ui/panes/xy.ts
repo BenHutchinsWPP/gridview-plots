@@ -16,8 +16,7 @@
 // to compare. Different counts of kept years have no pairing and refuse.
 // A colour series pairs the same way, its kth year against X's kth.
 
-import { YEAR_SLOT_HOURS, yearHours } from '../../model/calendar';
-import { NO_YEAR } from '../../app/boxes';
+import { STAND_IN_YEAR, YEAR_SLOT_HOURS, yearHours } from '../../model/calendar';
 import { scalesOf } from '../../series/scales';
 import type { CaseSeries, ChartsInput } from '../charts';
 import { clip, formatNumber, hourLabel } from '../chart-format';
@@ -32,7 +31,7 @@ import {
 } from './xy-colour';
 import {
   figureShot,
-  hasYear,
+  statedYearOf,
   pinnedOf,
   type PaneAdapter,
   type PaneFrame,
@@ -89,10 +88,10 @@ interface KeptSlot {
  * no Case year keeps every slot it holds. */
 function keptSlots(series: CaseSeries, input: ChartsInput): KeptSlot[] {
   const slots = Math.max(1, Math.ceil((series.values?.length ?? 0) / YEAR_SLOT_HOURS));
-  const first = input.spanOf?.(series).firstYear;
+  const first = statedYearOf(input, series);
   const kept: KeptSlot[] = [];
   for (let slot = 0; slot < slots; slot++) {
-    const year = hasYear(first) ? first + slot : undefined;
+    const year = first !== undefined ? first + slot : undefined;
     if (year !== undefined && input.years && !input.years.has(year)) continue;
     kept.push({ slot, year });
   }
@@ -945,7 +944,7 @@ export function createXyAdapter(host: PaneHost): PaneAdapter {
         let hours = 0;
         pairing.x.forEach((xSlot, k) => {
           const real = (slot: KeptSlot, side: number) =>
-            yearHours(slot.year ?? NO_YEAR, lines[side].facets?.years?.skipsLeapDay === true);
+            yearHours(slot.year ?? STAND_IN_YEAR, lines[side].facets?.years?.skipsLeapDay === true);
           hours += Math.min(real(xSlot, 0), real(pairing.y[k], 1));
         });
         return { ...shot, capture: { ...shot.capture, lines, realHours: hours } };

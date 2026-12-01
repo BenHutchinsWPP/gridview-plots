@@ -540,6 +540,18 @@ ok('the CSV Cases line of the tab reads (none), never a Case no longer loaded', 
   assert.equal(lines[1], '# Variable: MW', "a ratio Calculation's blank unit is not a variable");
 });
 
+ok('a tab of only unitless Calculations writes # Variable: (none), never an empty value', () => {
+  const s = session();
+  s.store.adopt(1, () => [def('Ratio', 'x1', [op(1)], { unit: '' })]);
+  const tab = build(s);
+  const lines = browseDescriptor(
+    tab,
+    { sort: null, filters: new Map() },
+    { hourFilter: 'all hours', variable: '', caseLabel: () => '' },
+  );
+  assert.equal(lines[1], '# Variable: (none)');
+});
+
 ok(
   'collectBrowseTabs keeps the tab with Cases only, or Calculations only, and drops neither',
   () => {

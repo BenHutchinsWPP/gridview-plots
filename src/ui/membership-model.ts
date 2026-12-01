@@ -299,6 +299,13 @@ export class LoadTracker<F> {
     this.loading = null;
   }
 
+  /** Whether closing now would drop something: the membership differs from
+   * the one the editor opened with, a file was loaded (a kept row lives
+   * outside the model), or a load is still reading and would land after. */
+  changed(): boolean {
+    return this.model.signature() !== this.opened || this.loaded !== null || this.loading !== null;
+  }
+
   /** At Apply: the source, and whether the membership differs from the one
    * the editor opened with. */
   applied(): { source: LoadSource<F> | null; changed: boolean } {

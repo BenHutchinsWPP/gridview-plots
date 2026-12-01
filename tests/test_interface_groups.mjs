@@ -467,4 +467,19 @@ const AXIS = ['SYN-P01', 'SYN-P02', 'SYN-P03'];
   clearInterfaceGroups();
 }
 
+// -- Interface: the guard on a file
+
+{
+  const plan = planInterfaceGroups(
+    "Name,Grouping\n'-SYN-P01,'=Peak\n''=SYN,'=Peak\n",
+    NO_DIRECTION,
+  );
+  assert.deepEqual([...plan.members.keys()], ['=Peak']);
+  assert.deepEqual(
+    plan.members.get('=Peak').map((m) => m.name),
+    ['-SYN-P01', "'=SYN"],
+  );
+  ok('an Interface file read drops one guard from each name and group cell');
+}
+
 console.log(`\n${checks} checks passed.`);

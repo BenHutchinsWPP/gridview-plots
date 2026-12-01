@@ -1414,6 +1414,18 @@ check('a bundle saved with id-keyed selections still restores its pins', () => {
   assert.equal(drawPins(store, pins).length, 3, 'and every one draws');
 });
 
+check('crafted legacy selections restore without throwing and land no pin', () => {
+  const { manifest, cubes } = buildManifest([studyCase('case-legacy', 'Old Study')], {
+    groupings: GROUPINGS_CSV,
+  });
+  for (const selections of [5, [null], [{ ref: null }], [{ color: 'x' }], [{ ref: [] }]]) {
+    const wire = JSON.parse(JSON.stringify({ ...manifest, selections }));
+    delete wire.pins;
+    const bundle = restoreBundle(wire, toCaseBlocks(wire, cubes));
+    assert.deepEqual(bundle.pins, []);
+  }
+});
+
 // ---------------------------------------- a narrowed pin's saved filters
 //
 // A narrowed group pin saves each filter it was pinned under as data, with
@@ -2606,5 +2618,77 @@ for (const [kind, spec] of Object.entries(FACTOR_KINDS)) {
     });
   }
 }
+
+check('a crafted saved pin is refused with one counted line, never landed without a Case', () => {
+  const ref = { kind: 'area', slotKey: 'area ', entity: 'North', variable: 'Load', unit: 'MW' };
+  const good = { case: 0, color: '#111', ref };
+  const bad = [
+    ...['__proto__', 'length', 'constructor', '0', 0.5].map((c) => ({ ...good, case: c })),
+    { case: 0, color: '#111' },
+    { ...good, ref: [] },
+    { ...good, color: 5 },
+    { case: 0, ref },
+    { calculation: 0, color: 7 },
+    { ...good, ref: { ...ref, kind: 'calculation' } },
+    ...[
+      ['kind', 5],
+      ['slotKey', null],
+      ['variable', { toString: 1, valueOf: 1 }],
+      ['unit', ['MW']],
+      ['entity', { toString: 1, valueOf: 1 }],
+      ['entity', Number.NaN],
+      ['entity', null],
+      ['label', 5],
+      ['groupBy', { toString: 1, valueOf: 1 }],
+      ['groupValue', 5],
+    ].map(([field, value]) => ({ ...good, ref: { ...ref, [field]: value } })),
+    { ...good, ref: { ...ref, groupBy: 'Case', groupValue: 'a', label: 5 } },
+  ];
+  const made = [{ id: 'case-a' }];
+  const said = [];
+  const back = restorePins([good, ...bad], made, () => undefined, said);
+  assert.equal(back.length, 1);
+  assert.equal(back[0].ref.caseId, 'case-a');
+  assert.deepEqual(said, [`${bad.length} saved pins could not be read and were left out.`]);
+  // A bus id stays a number, and a pin with optional strings present is valid.
+  const valid = restorePins(
+    [
+      {
+        ...good,
+        ref: { ...ref, entity: 10002, label: 'X (10002)', groupBy: 'g', groupValue: 'v' },
+      },
+    ],
+    made,
+  );
+  assert.equal(valid.length, 1);
+  // An index past the made Cases, and a Calculation that did not restore, are
+  // silent drops, not unreadable pins.
+  const silent = [];
+  assert.deepEqual(
+    restorePins(
+      [
+        { ...good, case: 5 },
+        { ...good, case: -1 },
+        { calculation: 9, color: '#111' },
+      ],
+      made,
+      () => undefined,
+      silent,
+    ),
+    [],
+  );
+  assert.deepEqual(silent, []);
+  const one = [];
+  restorePins([5], made, () => undefined, one);
+  assert.deepEqual(one, ['1 saved pin could not be read and was left out.']);
+  for (const pins of [5, {}]) {
+    const line = [];
+    assert.deepEqual(
+      restorePins(pins, made, () => undefined, line),
+      [],
+    );
+    assert.equal(line.length, 1);
+  }
+});
 
 console.log(`\n${passed} checks passed.`);

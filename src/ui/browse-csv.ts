@@ -19,7 +19,7 @@ import {
   type BrowseTab,
   type ViewState,
 } from './browse-model';
-import { csvField } from './hourly-csv';
+import { csvField, guardCell, guardCommentLine } from '../lookups/parse';
 
 /** What the drawer knows that the tab cannot: the hour filter sentence, and
  * the dropdown's variable (the fallback for empty or mixed-kind tabs). */
@@ -33,7 +33,7 @@ export interface BrowseCsvMeta {
 function csvCell(value: string | number | null): string {
   if (value === null) return '';
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
-  return csvField(value);
+  return csvField(guardCell(value));
 }
 
 /** Distinct values of `read` over the exported rows, or `fallback`. */
@@ -69,7 +69,7 @@ export function browseDescriptor(tab: BrowseTab, view: ViewState, meta: BrowseCs
       (row) => (tab.rows[row].caseId === '' ? undefined : meta.caseLabel(tab.rows[row].caseId)),
       '(none)',
     )}`,
-    `# Variable: ${distinctFrom(order, (row) => tab.rows[row].variable || undefined, meta.variable)}`,
+    `# Variable: ${distinctFrom(order, (row) => tab.rows[row].variable || undefined, meta.variable || '(none)')}`,
     `# Hours: ${meta.hourFilter}`,
   ];
 
@@ -118,9 +118,9 @@ export function browseTableCsv(tab: BrowseTab, view: ViewState, meta: BrowseCsvM
   // The columns the VIEW shows, for header and rows alike.
   const shown = visibleColumns(tab, view);
   const rows = [
-    browseDescriptor(tab, view, meta).join('\n'),
+    browseDescriptor(tab, view, meta).map(guardCommentLine).join('\n'),
     '',
-    shown.map((column) => csvField(column.label)).join(','),
+    shown.map((column) => csvField(guardCell(column.label))).join(','),
   ];
   for (let i = 0; i < order.length; i++) {
     const rowIndex = order[i];

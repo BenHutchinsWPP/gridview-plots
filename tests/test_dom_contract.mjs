@@ -634,6 +634,10 @@ console.log('ok - a muted Selected cell is styled and applied');
       !/column\.cell(?:Title|Muted)\?\./.test(table),
     'formatters read the row, never the tab on screen, for per-row actions, titles and muting',
   );
+  assert.ok(
+    !/current\?\.rowSwitches/.test(table) && table.includes('data._switches[i]'),
+    'the switch control is read from the row, never the tab on screen',
+  );
   const drawerText = read('src/ui/browse-drawer.ts');
   assert.ok(drawerText.includes('handlers.onRowAction?.(activeId, actionId, ref)'));
   const clears = drawerText.match(/\bnotice = null;/g)?.length ?? 0;
@@ -2250,4 +2254,175 @@ console.log('ok - every kind group editor states a memberMark, drawn as the .gro
   buses.clearBusGroups();
   console.log('ok - the Bus editor Save CSV writes kept name rows, signed by a kept -1 alone');
   console.log('ok - the Bus editor readout counts kept rows the loaded BusList now resolves');
+}
+
+// Every editor's Save CSV guards the text cells it writes, once, and the file
+// reads back to the names the editor held. The handler guards the cells it
+// composes (the default pair, the group it hands a builder); Bus and Generator
+// guard their own cells, so a kept name `=a,b` is guarded before it is quoted.
+{
+  FakeElement.prototype.focus ??= () => {};
+  FakeElement.prototype.click ??= () => {};
+  const { createGroupKinds } = await import('../src/app/group-kinds.ts');
+  const buses = await import('../src/tables/bus/groups.ts');
+  const generators = await import('../src/tables/generator/groups.ts');
+  const interfaces = await import('../src/tables/interface/groups.ts');
+  const groupings = await import('../src/tables/area/groupings.ts');
+  const { showGroupEditor } = await import('../src/tables/area/ui/groups.ts');
+  const kinds = createGroupKinds(
+    {
+      generatorRows: () => [],
+      busRows: () => [],
+      interfaceRows: () => [],
+      lookupFor: () => undefined,
+      bump: { generator() {}, bus() {}, interface() {} },
+    },
+    { say() {}, render() {}, recordEditor() {} },
+  );
+  const written = [];
+  URL.createObjectURL = (blob) => (written.push(blob), 'blob:test');
+  URL.revokeObjectURL = () => {};
+  async function saveText(open) {
+    const answer = open();
+    const modal = document.body.children.at(-1);
+    const button = modal.descendants().find((node) => node.textContent === 'Save CSV…');
+    const timer = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms) => timer(fn, ms).unref();
+    try {
+      button.fire('click');
+    } finally {
+      globalThis.setTimeout = timer;
+    }
+    modal
+      .descendants()
+      .find((node) => node.textContent === 'Cancel')
+      .fire('click');
+    await answer;
+    return written.pop().text();
+  }
+
+  // Area: default path, name and group guarded once.
+  groupings.setGroupings("Name,Grouping\n-SAMPLE_A,=Peak\nSAMPLE_B,''=Q\n");
+  const area = await saveText(() => showGroupEditor({ present: new Set() }));
+  assert.equal(area, "Name,Grouping\n'-SAMPLE_A,'=Peak\nSAMPLE_B,'''=Q\n");
+  // A file read back strips one guard; Apply (setGroupings) never does.
+  groupings.setGroupings(groupings.unguardPairs(area));
+  const named = () => groupings.groupingNames().filter((g) => g !== groupings.ALL_AREAS);
+  assert.deepEqual(named().sort(), ["''=Q", '=Peak']);
+  groupings.setGroupings("Name,Grouping\nSAMPLE_A,'=Peak\n");
+  assert.deepEqual(named(), ["'=Peak"]);
+
+  // Interface: default path.
+  interfaces.setInterfaceMembership(
+    new Map([['=Peak', [{ name: '-SAMPLE_P1', direction: 'forward' }]]]),
+  );
+  const iface = await saveText(() => {
+    kinds.interface.editFromTab(undefined);
+    return Promise.resolve();
+  });
+  assert.equal(iface, "Name,Grouping,Direction\n'-SAMPLE_P1,'=Peak,forward\n");
+  const planned = interfaces.planInterfaceGroups(iface, interfaces.EDITOR_MAPPING);
+  assert.deepEqual([...planned.members.keys()], ['=Peak']);
+  assert.equal(planned.members.get('=Peak')[0].name, '-SAMPLE_P1');
+  interfaces.clearInterfaceGroups();
+
+  // Generator: the spec guards its names, the handler the group.
+  generators.setGeneratorMembership(new Map([['=Peak', ['@SAMPLE_GEN_1']]]));
+  const gen = await saveText(() => {
+    kinds.generator.editFromTab(undefined);
+    return Promise.resolve();
+  });
+  assert.equal(gen, "Name,Grouping\n'@SAMPLE_GEN_1,'=Peak\n");
+  generators.clearGeneratorGroups();
+
+  // Bus: a kept name `=a,b` is guarded, then quoted, once; the group once.
+  buses.setBusMembership(new Map([['=Peak', [101]]]), [
+    { group: '=Peak', name: '=a,b', reason: 'r' },
+  ]);
+  const bus = await saveText(() => {
+    kinds.bus.editFromTab(undefined);
+    return Promise.resolve();
+  });
+  assert.equal(bus, "BusID,Name,Grouping\n101,,'=Peak\n,\"'=a,b\",'=Peak\n");
+  const read = buses.planBusGroups(bus, buses.EDITOR_MAPPING, undefined);
+  assert.deepEqual([...read.members.keys()], ['=Peak']);
+  buses.clearBusGroups();
+  console.log('ok - every editor Save CSV guards each text cell once and reads back unchanged');
+}
+
+// The Area editor's Load CSV strips one guard before it hands the text on, so a
+// Save CSV read straight back names the same groups; the Area drop passes its
+// "from a file" flag, and the chart pane's download builds its header through
+// `wideHeaderLine`, the one guarded header. Neither of those two can load under
+// Node, so they are source pins.
+{
+  const { showGroupEditor } = await import('../src/tables/area/ui/groups.ts');
+  const answer = showGroupEditor({ present: new Set() });
+  const modal = document.body.children.at(-1);
+  const input = modal.descendants().find((node) => node.type === 'file');
+  input.files = [{ text: () => Promise.resolve("Name,Grouping\n'-SAMPLE_A,'=Peak\n") }];
+  input.fire('change');
+  const applied = await answer;
+  assert.equal(applied.value, 'Name,Grouping\n-SAMPLE_A,=Peak\n');
+  assert.ok(
+    read('src/main.ts').includes('return applyGroupings(text, choice.direction, true);'),
+    'an Area drop unguards: applyGroupings is called with fromFile',
+  );
+  const line = read('src/ui/panes/line.ts');
+  const save = line.slice(line.indexOf('function saveHours'));
+  assert.ok(
+    save.slice(0, save.indexOf('\n}')).includes('const rows = [wideHeaderLine(names)];'),
+    'the chart pane download writes its header with wideHeaderLine',
+  );
+  console.log('ok - Area Load CSV and drop unguard; the pane download header is guarded');
+}
+
+// Ctrl+C and the Save handler guard in one place each. `rowsOf` is the only
+// reader of the raw `c${i}` values (the clipboard's); the header line copies
+// one guarded label both as `titleClipboard` and in `escapedLabels`, and
+// `clipboardCell` stays escape-only so html is not guarded twice.
+{
+  const table = read('src/ui/browse-table.ts');
+  assert.ok(
+    table.includes("row[`c${c}`] = typeof value === 'string' ? guardCell(value) : value;"),
+    'rowsOf guards the raw clipboard value of a text cell',
+  );
+  assert.ok(table.includes('escapeHtml(guardedLabel(column))'));
+  assert.equal(table.split('guardedLabel(column)').length - 1, 2, 'one label, two uses');
+  assert.ok(!read('src/ui/cell-text.ts').includes('guardCell'), 'clipboardCell is escape-only');
+  const editor = read('src/ui/membership-editor.ts');
+  assert.ok(editor.includes('specCells(name, guardCell(group), marked, signed)'));
+  assert.ok(editor.includes('[guardCell(name), guardCell(group)]'));
+  console.log(
+    'ok - Ctrl+C guards the raw cell in rowsOf and the Save handler guards its own cells',
+  );
+}
+
+// A backdrop click on an editor asks before it drops a changed draft. The
+// handler tests the change, goes through `confirmDiscard`, and never closes
+// unconditionally; a mousedown that began inside the modal does not count.
+{
+  const handlerOf = (path) => {
+    const match =
+      /backdrop\.addEventListener\('mousedown', \(event\) => \{([\s\S]*?)\n\s*\}\);/.exec(
+        read(path),
+      );
+    assert.ok(match, `${path} has a backdrop mousedown handler`);
+    return match[1];
+  };
+  for (const [path, changed] of [
+    ['src/calc/ui/editor.ts', 'draftChanged('],
+    ['src/ui/membership-editor.ts', 'loads.changed()'],
+  ]) {
+    const body = handlerOf(path);
+    assert.ok(body.includes('event.target !== backdrop'), `${path}: only a press on the backdrop`);
+    assert.ok(body.includes(changed), `${path}: the handler checks for a change`);
+    assert.ok(body.includes('confirmDiscard()'), `${path}: a changed draft asks first`);
+    const guarded = body.replace(/if \(![^)]*\)+ close\([^)]*\);/, '');
+    assert.ok(
+      !/(^|[^.\w])close\(/.test(guarded.replace(/\.then\([^;]*;/, '')),
+      `${path}: close is never called outside the unchanged branch or the confirm`,
+    );
+  }
+  console.log('ok - a backdrop click on an editor asks before it discards a changed draft');
 }

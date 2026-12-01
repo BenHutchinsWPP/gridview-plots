@@ -7,8 +7,10 @@
 // `candidateSubsets`, what a CSV load does, and what Apply returns; nothing
 // here names a kind. The rules live in the DOM-free `membership-model.ts`.
 
+import { confirmDiscard } from './confirm-allocation';
 import { LoadTracker, MembershipModel, type LoadSource, type MarkKey } from './membership-model';
 import { saveBlob } from './download';
+import { guardCell } from '../lookups/parse';
 
 /** One candidate-subset dropdown entry. The editor adds "all" itself. */
 export interface CandidateSubset {
@@ -264,10 +266,17 @@ export function showMembershipEditor<T>(
     save.textContent = 'Save CSV…';
     save.addEventListener('click', () => {
       const mark = spec.memberMark;
-      const cells =
-        spec.csvCells ??
-        ((name: string, group: string, marked: boolean, signed: boolean) =>
-          mark === undefined || !signed ? [name, group] : [name, group, mark.csv(marked)]);
+      // This handler guards the cells it composes: the default [name, group]
+      // path and the group handed to a spec's builder. A spec guards the text
+      // it composes itself (never a cell twice).
+      const specCells = spec.csvCells?.bind(spec);
+      const cells = specCells
+        ? (name: string, group: string, marked: boolean, signed: boolean) =>
+            specCells(name, guardCell(group), marked, signed)
+        : (name: string, group: string, marked: boolean, signed: boolean) =>
+            mark === undefined || !signed
+              ? [guardCell(name), guardCell(group)]
+              : [guardCell(name), guardCell(group), mark.csv(marked)];
       const options =
         mark === undefined
           ? undefined
@@ -496,7 +505,10 @@ export function showMembershipEditor<T>(
       paint();
     });
 
+    let closed = false;
     function close(result: T | null): void {
+      if (closed) return;
+      closed = true;
       backdrop.remove();
       document.removeEventListener('keydown', onKey);
       if (result === null) {
@@ -524,6 +536,13 @@ export function showMembershipEditor<T>(
     };
 
     cancel.addEventListener('click', () => close(null));
+    backdrop.addEventListener('mousedown', (event) => {
+      if (event.target !== backdrop) return;
+      // The press would otherwise take focus off the confirm it opens.
+      event.preventDefault();
+      if (!loads.changed()) close(null);
+      else void confirmDiscard().then((discard) => discard && close(null));
+    });
     confirm.addEventListener('click', () => close(spec.result(model)));
     document.addEventListener('keydown', onKey);
 

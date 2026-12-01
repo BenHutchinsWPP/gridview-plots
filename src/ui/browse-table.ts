@@ -68,6 +68,7 @@ import {
   type SwitchControl,
   type ViewState,
 } from './browse-model';
+import { guardCell } from '../lookups/parse';
 import { cellText, clipboardCell, escapeHtml, plainClipboard } from './cell-text';
 
 // Clipboard's Ctrl+C binding reads the edit module's state, so Edit is
@@ -117,6 +118,7 @@ type GridRow = Record<string, unknown> & {
   _actions: readonly RowAction[];
   _titles: readonly (string | undefined)[];
   _muted: readonly boolean[];
+  _switches: readonly (SwitchControl | undefined)[];
 };
 
 /** The group-by control's glyph: rows gathered under a bracket. An icon, not
@@ -457,7 +459,10 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
   function columnsOf(tab: BrowseTab, view: ViewState): ColumnDefinition[] {
     const columns = visibleColumns(tab, view);
     keyOfField = new Map(columns.map((column, i) => [`c${i}`, column.key]));
-    escapedLabels = new Set(columns.map((column) => escapeHtml(column.label)));
+    // One guarded label for the copied header, so plainClipboard still
+    // recognises its line.
+    const guardedLabel = (column: { label: string }): string => guardCell(column.label);
+    escapedLabels = new Set(columns.map((column) => escapeHtml(guardedLabel(column))));
     const defs: ColumnDefinition[] = columns.map((column, i) => ({
       title: escapeHtml(column.label),
       field: `c${i}`,
@@ -467,14 +472,12 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
       titleFormatter: () => titleOf(tab, view, column.key, i === 0),
       formatter: (cell) => {
         const data = cell.getData() as GridRow;
-        // Read from the tab now on screen: the header, and so this
-        // formatter, can outlive the tab it was built with.
-        const control = current?.rowSwitches?.get(column.key)?.(data._row);
+        const control = data._switches[i];
         return control
           ? switchSelect(control, column.key, 'browse-cell-switch')
           : markedCell(data, i, cellText(data[`d${i}`]));
       },
-      titleClipboard: escapeHtml(column.label),
+      titleClipboard: escapeHtml(guardedLabel(column)),
       formatterClipboard: (cell) => clipboardCell(cell.getValue()),
       headerClick: (event) => {
         if (column.context || (event.target as HTMLElement).closest('button, select')) return;
@@ -522,10 +525,12 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
         _actions: extras.actions,
         _titles: extras.titles,
         _muted: extras.muted,
+        _switches: extras.switches,
       };
       for (let c = 0; c < columns.length; c++) {
         const value = columns[c].value(rowIndex);
-        row[`c${c}`] = value;
+        // The raw value only the clipboard reads, guarded for a spreadsheet.
+        row[`c${c}`] = typeof value === 'string' ? guardCell(value) : value;
         row[`d${c}`] = displayCell(value, cellClassOf(columns[c], rowIndex));
       }
       rows[i] = row;

@@ -1003,4 +1003,26 @@ const SIGN_MAPPING = {
   );
 }
 
+// -- Generator: the guard on a file
+
+{
+  const named = editorCsvShape(false);
+  assert.deepEqual(
+    named.row('=G1', undefined, '=Peak'),
+    ["'=G1", '=Peak'],
+    'the shape guards the name only',
+  );
+  const withIds = editorCsvShape(true);
+  assert.deepEqual(withIds.row('-G', { bus: '-1', unit: '@u' }, 'G'), ["'-G", '-1', "'@u", 'G']);
+  assert.deepEqual(withIds.keptRow('=b', '-2', '=Peak'), ['', "'=b", '-2', "'=Peak"]);
+  const plan = planGeneratorGroups(
+    "Name,Grouping\n'=G1,'=Peak\n''=G2,'=Peak\n",
+    EDITOR_MAPPING,
+    undefined,
+  );
+  assert.deepEqual([...plan.members.keys()], ['=Peak']);
+  assert.deepEqual(plan.members.get('=Peak'), ['=G1', "'=G2"]);
+  ok('Generator cells are guarded by the shape once and a file read drops one guard');
+}
+
 console.log(`\n${checks} checks passed.`);

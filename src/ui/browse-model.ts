@@ -274,10 +274,11 @@ export function groupRowLabel(
 
 /**
  * How a number cell is rounded for display: quantity (whole, separated),
- * ratio (whole percent), count (bare). The class belongs to the COLUMN: the
+ * ratio (whole percent), count (bare, as an id is), hours (whole,
+ * separated, never rounded to '<1'). The class belongs to the COLUMN: the
  * same 0.43 is 43% in one column and 43 MW in another. Default: quantity.
  */
-export type CellClass = 'quantity' | 'ratio' | 'count';
+export type CellClass = 'quantity' | 'ratio' | 'count' | 'hours';
 
 export interface BrowseColumn {
   /** Stable across a re-scope: sort and filter state is keyed on it. */
@@ -341,10 +342,13 @@ export interface RowAction {
   readonly title?: string;
 }
 
+const NO_SWITCHES: readonly undefined[] = Object.freeze([]);
+
 /** What a row's cells say beyond their values, read from the tab that owns
- * the row: its action buttons, and per column a hover title and a muted
- * flag. The table carries this on the row's data, so a repaint of the old
- * rows under a new tab never asks the new tab about an old row's index. */
+ * the row: its action buttons, and per column a hover title, a muted flag
+ * and a switch control. The table carries this on the row's data, so a
+ * repaint of the old rows under a new tab never asks the new tab about an
+ * old row's index. */
 export function rowExtras(
   tab: BrowseTab,
   columns: readonly BrowseColumn[],
@@ -353,11 +357,15 @@ export function rowExtras(
   readonly actions: readonly RowAction[];
   readonly titles: readonly (string | undefined)[];
   readonly muted: readonly boolean[];
+  readonly switches: readonly (SwitchControl | undefined)[];
 } {
+  const switchAt = tab.rowSwitches;
   return {
     actions: tab.rowActions?.(row) ?? [],
     titles: columns.map((column) => column.cellTitle?.(row)),
     muted: columns.map((column) => column.cellMuted?.(row) === true),
+    // Kind tabs have thousands of rows and no switches: share one array.
+    switches: switchAt ? columns.map((column) => switchAt.get(column.key)?.(row)) : NO_SWITCHES,
   };
 }
 
@@ -569,9 +577,9 @@ export function statValue(stats: StatFields, key: string): number | null {
   return Number.isNaN(value) ? null : value;
 }
 
-/** An hours count is always a count, whatever the tab's class. */
+/** An hours count is an hours cell, whatever the tab's class. */
 function statCellClass(stat: StatColumn, cellClass: CellClass): CellClass {
-  return isCountStat(stat.key) ? 'count' : cellClass;
+  return isCountStat(stat.key) ? 'hours' : cellClass;
 }
 
 function statHidden(stat: StatColumn): true | undefined {
@@ -986,6 +994,7 @@ export function displayCell(value: CellValue, cellClass: CellClass = 'quantity')
       return `${percent}%`;
     }
     if (cellClass === 'count') return String(Math.round(value));
+    if (cellClass === 'hours') return Math.round(value).toLocaleString('en-US');
     const whole = Math.round(value);
     // Non-zero must not display as 0.
     if (value !== 0 && whole === 0) return value > 0 ? '<1' : '>-1';
@@ -1675,6 +1684,24 @@ export function savePins(
   return out;
 }
 
+/** Whether a saved ref's fields have the types every reader of a ref assumes
+ * (`rowIdOf`, `rowSubject`), so a crafted value is refused at restore rather
+ * than throwing in a restore or a draw. */
+function wellTypedRef(ref: Record<string, unknown>): boolean {
+  const text = (value: unknown): boolean => typeof value === 'string';
+  const optional = (value: unknown): boolean => value === undefined || text(value);
+  return (
+    text(ref.kind) &&
+    text(ref.slotKey) &&
+    text(ref.variable) &&
+    text(ref.unit) &&
+    (text(ref.entity) || (typeof ref.entity === 'number' && Number.isFinite(ref.entity))) &&
+    optional(ref.label) &&
+    optional(ref.groupBy) &&
+    optional(ref.groupValue)
+  );
+}
+
 /**
  * Saved pins resolved against the Cases a restore made (index i is the Case
  * from `manifest.cases[i]`): the ONE place a saved pin meets a live id. A
@@ -1686,20 +1713,52 @@ export function restorePins(
   saved: readonly SavedPin[],
   cases: readonly { readonly id: string }[],
   calcRefOf: (index: number, perUnit: boolean) => BrowseRowRef | undefined = () => undefined,
+  said?: string[],
 ): SelectionEntry[] {
   const out: SelectionEntry[] = [];
+  // A bundle is untrusted: a pin that is not a well-formed entry is counted
+  // and left out, one line for all of them. An index past the Cases this
+  // restore made is a silent drop, as is a Calculation that did not restore.
+  let unreadable = 0;
+  const finish = (): SelectionEntry[] => {
+    if (unreadable > 0) {
+      said?.push(
+        `${unreadable} saved ${unreadable === 1 ? 'pin' : 'pins'} could not be read and ${unreadable === 1 ? 'was' : 'were'} left out.`,
+      );
+    }
+    return out;
+  };
+  if (!Array.isArray(saved)) {
+    unreadable = 1;
+    return finish();
+  }
   for (const pin of saved) {
-    if (typeof pin !== 'object' || pin === null) continue;
+    if (typeof pin !== 'object' || pin === null || typeof pin.color !== 'string') {
+      unreadable++;
+      continue;
+    }
     const named = (pin as { calculation?: unknown }).calculation;
     if (named !== undefined) {
-      if (typeof named !== 'number' || !Number.isInteger(named)) continue;
+      if (typeof named !== 'number' || !Number.isInteger(named)) {
+        unreadable++;
+        continue;
+      }
       const ref = calcRefOf(named, (pin as SavedCalculationPin).perUnit === true);
       if (ref) out.push({ ref, color: pin.color });
       continue;
     }
     const casePin = pin as SavedCasePin;
+    if (
+      !Number.isInteger(casePin.case) ||
+      !isRecord(casePin.ref) ||
+      casePin.ref.kind === CALC_KIND ||
+      !wellTypedRef(casePin.ref)
+    ) {
+      unreadable++;
+      continue;
+    }
     const owner = cases[casePin.case];
-    if (!owner || !isRecord(casePin.ref) || casePin.ref.kind === CALC_KIND) continue;
+    if (!owner) continue;
     // Fields replaced in place, so a re-save writes them in their saved order.
     const ref: Record<string, unknown> = { ...casePin.ref, caseId: owner.id };
     // Members that are not a list of entities draw none, never the whole
@@ -1716,7 +1775,7 @@ export function restorePins(
     if (relabels(read)) ref.label = read.groupValue;
     out.push({ ref: withRowId(read), color: casePin.color });
   }
-  return out;
+  return finish();
 }
 
 export function createSelection(
@@ -1763,7 +1822,11 @@ export function createSelection(
     },
     restore(entries: readonly SelectionEntry[]): void {
       pinned.clear();
-      for (const entry of entries) pinned.set(entry.ref.id, entry);
+      // Two saved pins can share a row id (two older narrowed pins of one
+      // bucket); the first keeps it, as `firstPerId` does for a switch.
+      for (const entry of entries) {
+        if (!pinned.has(entry.ref.id)) pinned.set(entry.ref.id, entry);
+      }
       previewRef = null;
     },
   };

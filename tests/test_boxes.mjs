@@ -23,6 +23,7 @@ function check(label, fn) {
 const SPANS = {
   SAMPLE_CASEM: { firstYear: 2035, numYears: 3 },
   SAMPLE_CASE1: { firstYear: 2036, numYears: 1 },
+  SAMPLE_CASE29: { firstYear: 2029, numYears: 1 },
 };
 const spanOf = (caseId) => SPANS[caseId];
 
@@ -108,6 +109,15 @@ check('a line with no Case has no year box rather than one under a stand-in year
   const yearless = { ...line('SAMPLE_CASE1', () => 0), spec: undefined };
   const groups = computeBoxes([yearless], 'year', spanOf, scratchLog().scratchOf);
   assert.deepEqual(groups, []);
+});
+
+check('a real 2029 Case is a year: it gets a "2029" box', () => {
+  const real = line('SAMPLE_CASE29', () => 7);
+  const groups = computeBoxes([real], 'year', spanOf, scratchLog().scratchOf);
+  assert.deepEqual(
+    groups.map((group) => [group.label, group.boxes.map((box) => box.name)]),
+    [['2029', ['SAMPLE_CASE29 line']]],
+  );
 });
 
 check('a line carrying its own span, with no Case, boxes by that span', () => {

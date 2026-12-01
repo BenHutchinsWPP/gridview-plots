@@ -10,14 +10,14 @@
 // Like the ingest engines, this holds no app state and reaches no store or
 // DOM: `main.ts` hands in what a render reads, including the line pools.
 
-import { mostRealHours, type YearSpan } from '../model/calendar';
+import { mostRealHours, YEARLESS, type YearSpan } from '../model/calendar';
 import type { Filters } from '../model/types';
 import type { SeriesPool } from '../series/pool';
 import type { AreaQuery, BoxDim } from '../tables/area/types';
 import { pinLines, type PinLine } from '../ui/browse-model';
 import type { BoxGroup, CaseSeries, ChartsInput, DrawnLimit } from '../ui/charts';
 import { statusSentence } from '../ui/status-sentence';
-import { computeBoxes, NO_YEAR } from './boxes';
+import { computeBoxes } from './boxes';
 import { filtersLabel, identityOf } from './browse-scope';
 import { collectBrowseTabs, type CollectedTabs, type DeclaredTab } from './browse-tabs';
 import { resolveDraws, type Draw, type DrawContext } from './draw';
@@ -217,8 +217,7 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
   let wholeYearLines: CaseSeries[] | null = null;
   const wholeYear = capped ? undefined : () => (wholeYearLines ??= input.overview.resolve(draws));
   const spanOf = (line: CaseSeries): YearSpan =>
-    line.span ??
-    (line.spec?.caseId ? input.spanOfCase(line.spec.caseId) : { firstYear: NO_YEAR, numYears: 1 });
+    line.span ?? (line.spec?.caseId ? input.spanOfCase(line.spec.caseId) : YEARLESS);
   const charts: ChartsInput = {
     boxDims: query.boxDims,
     limits: input.limitLines(series),
@@ -242,7 +241,7 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
   const drawn = series.filter((entry) => entry.values !== null);
   const spans =
     drawn.length > 0 ? drawn.map(spanOf) : query.cases.map((id) => input.spanOfCase(id));
-  const ofHours = mostRealHours(spans.length > 0 ? spans : [{ firstYear: NO_YEAR, numYears: 1 }]);
+  const ofHours = mostRealHours(spans.length > 0 ? spans : [YEARLESS]);
 
   return {
     series,

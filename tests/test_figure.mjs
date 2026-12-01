@@ -45,7 +45,7 @@ const { buildFigure, figureLines, FIGURE_SIZES, LIMIT_DASH, LINE_DASHES } =
 const { thinLine, thinShared } = await import('../src/figure/thin.ts');
 const { placeFacts } = await import('../src/figure/facts.ts');
 const { runningTotals } = await import('../src/figure/stacked.ts');
-const { YEAR_SLOT_HOURS: H, YEAR_SLOT_DAYS } = await import('../src/model/calendar.ts');
+const { YEAR_SLOT_HOURS: H, YEAR_SLOT_DAYS, YEARLESS } = await import('../src/model/calendar.ts');
 const { weekdayOf, weekdaysOver } = await import('../src/model/date-range.ts');
 const { resolveDraws } = await import('../src/app/draw.ts');
 const { createSeriesPool } = await import('../src/series/pool.ts');
@@ -1584,6 +1584,14 @@ ok('an interval figure of 2035–2037 cuts the span and says each label with its
   // A one-year line with no year to print names none.
   const plain = intervalFigure([line({ values: shaped() })]);
   for (const id of ['legend.from', 'legend.to']) assert.doesNotMatch(textOf(plain, id), /20\d\d/);
+});
+
+ok('a yearless line adds no year to the caption beside a dated one', () => {
+  const dated = line({ facets: { years: { firstYear: 2035, numYears: 1 } } });
+  const yearless = line({ facets: { years: YEARLESS }, color: '#ff7f0e' });
+  const caption = build([dated, yearless]).caption;
+  assert.ok(!caption.includes('2029'), caption);
+  assert.ok(!build([yearless]).caption.includes('2029'));
 });
 
 // ------------------------------------------------------------ 13. overlay years

@@ -22,6 +22,7 @@ import { AREAS, groupingsCsv } from './test_fixtures.mjs';
 const {
   newDraft,
   draftOf,
+  draftChanged,
   pickerView,
   addOperand: addWithUnits,
   removeOperand,
@@ -392,6 +393,27 @@ ok('seriesRows names a group, a Calculation, a gone Calculation and a year misma
   assert.equal(rows[3].note, 'This Calculation is gone.');
   assert.equal(rows[4].note, 'spans 3 years; x1 spans 1.');
   assert.equal(rows[4].years, '2035–2037');
+});
+
+ok('draftChanged sees a draft edit, ignores selection, and an edit undone by hand is none', () => {
+  const store = createCalculationStore();
+  const calc = store.add(calcDef('A', [{ series: series() }, { series: series() }]));
+  const opened = draftOf(calc);
+  assert.equal(draftChanged(opened, draftOf(calc)), false);
+  assert.equal(draftChanged(opened, { ...opened, selected: 2 }), false);
+  assert.equal(draftChanged(opened, { ...opened, id: 'other' }), false);
+  assert.equal(draftChanged(opened, { ...opened, name: 'B' }), true);
+  assert.equal(draftChanged(opened, { ...opened, unit: 'MWh' }), true);
+  assert.equal(draftChanged(opened, { ...opened, custom: true }), true);
+  assert.equal(draftChanged(opened, { ...opened, temporal: 'SUM' }), true);
+  assert.equal(draftChanged(opened, { ...opened, formula: 'x1+x2' }), true);
+  assert.equal(draftChanged(opened, removeOperand(opened, 2)), true);
+  const other = { series: { ...series(), variable: 'SAMPLE_OTHER' } };
+  assert.equal(draftChanged(opened, { ...opened, operands: [opened.operands[0], other] }), true);
+  const typed = { ...opened, name: 'AB' };
+  assert.equal(draftChanged(opened, { ...typed, name: opened.name }), false);
+  const rebuilt = { ...opened, operands: opened.operands.map((o) => structuredClone(o)) };
+  assert.equal(draftChanged(opened, rebuilt), false);
 });
 
 ok('draftOf reads a stored Calculation and never carries members into a draft', () => {

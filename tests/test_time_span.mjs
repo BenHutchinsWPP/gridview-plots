@@ -50,8 +50,7 @@ import { installFakeDom, stubHost, frameOf, FakeElement } from './test_fixtures_
 
 installFakeDom();
 const { createTimeAdapter, createStackedAdapter } = await import('../src/ui/panes/line.ts');
-const { YEAR_SLOT_HOURS: H } = await import('../src/model/calendar.ts');
-const { NO_YEAR } = await import('../src/app/boxes.ts');
+const { YEAR_SLOT_HOURS: H, STAND_IN_YEAR, YEARLESS } = await import('../src/model/calendar.ts');
 const { buildFigure, FIGURE_SIZES } = await import('../src/figure/build.ts');
 const { shade } = await import('../src/ui/palette.ts');
 const { yearsShown } = await import('../src/ui/panes/adapter.ts');
@@ -163,8 +162,8 @@ await check('(b) one-year Cases of 2034 and 2035 sit side by side', () => {
 
 await check('(b) a line with no year names no origin and sits at x = 0', () => {
   const yearless = {
-    ...lineOf('SAMPLE_NOYEAR', NO_YEAR, 1),
-    span: { firstYear: NO_YEAR, numYears: 1 },
+    ...lineOf('SAMPLE_NOYEAR', STAND_IN_YEAR, 1),
+    span: YEARLESS,
   };
   const dated = lineOf('SAMPLE_CASEB', 2036, 1);
   const alone = drawn(createTimeAdapter, frameFor([yearless])).plot;
@@ -174,6 +173,17 @@ await check('(b) a line with no year names no origin and sits at x = 0', () => {
   const mixed = drawn(createTimeAdapter, frameFor([yearless, dated])).plot;
   assert.equal(mixed.data[0].length, H, 'the dated line is the origin');
   assert.equal(hoverAt(mixed, 1500).head, '2036 Mar 3 · HE 13');
+});
+
+await check('(b) a real 2029 line is a year: origin 2029, 2030 one slot on', () => {
+  const real = lineOf('SAMPLE_CASE29', 2029, 1, () => 1);
+  const next = lineOf('SAMPLE_CASE30', 2030, 1, () => 2, '#ff7f0e');
+  const { plot } = drawn(createTimeAdapter, frameFor([next, real]));
+  assert.equal(plot.data[0].length, 2 * H, 'both years on the axis');
+  assert.equal(plot.data[2][10], 1, 'the 2029 line at the origin');
+  assert.equal(plot.data[1][10], null, 'the 2030 line is not drawn over 2029');
+  assert.equal(plot.data[1][H + 10], 2, 'the 2030 line at offset 8,784');
+  assert.equal(hoverAt(plot, 1500).head, '2029 Mar 3 · HE 13', 'the origin names 2029');
 });
 
 await check('(c) each limit sits at its own Case’s offset', () => {
@@ -1299,6 +1309,41 @@ await check('yearsShown keeps skipsLeapDay on the cut span', () => {
     skipsLeapDay: true,
   });
   assert.equal(yearsShown(calc.facets, [2040, 2041]).years, undefined);
+});
+
+await check('(k) a yearless line overlays with no year in its legend, hover or Figure', () => {
+  const yearless = spanned({ ...lineOf('SAMPLE_NOYEAR', STAND_IN_YEAR, 3), span: YEARLESS });
+  yearless.facets = { ...yearless.facets, years: YEARLESS };
+  const { adapter, plot } = overlaid(frameFor([yearless]));
+  assert.ok(plot.series.length > 1);
+  assert.ok(
+    plot.series.every((s) => !String(s.label).includes(String(STAND_IN_YEAR))),
+    labelsOf(plot).join(' | '),
+  );
+  const { capture } = adapter.figure.capture();
+  assert.ok(capture.lines.every((l) => l.overlay === undefined || l.overlay.year === undefined));
+});
+
+await check('a yearless line beside a 2036 line counts the axis origin year, not 2029', () => {
+  const yearless = { ...lineOf('SAMPLE_NOYEAR', STAND_IN_YEAR, 1), span: YEARLESS };
+  const { adapter } = drawn(
+    createTimeAdapter,
+    frameFor([yearless, lineOf('SAMPLE_CASEM', 2036, 1)]),
+  );
+  assert.equal(adapter.figure.capture().capture.realHours, 8784);
+  // The yearless line sits in the origin's slot, so it counts the origin
+  // year's Feb 29 beside a skipping line, not a stand-in year's.
+  const calc = skipping(lineOf('SAMPLE_CALC', 2036, 1));
+  const both = drawn(createTimeAdapter, frameFor([calc, yearless]));
+  assert.equal(both.adapter.figure.capture().capture.realHours, 8784);
+});
+
+await check('yearsShown gives a yearless line no years, whatever the window covers', () => {
+  const facets = { caseLabel: '', years: YEARLESS };
+  assert.equal(yearsShown(facets, [2020, 2040]).years, undefined);
+  assert.equal(yearsShown(facets, [STAND_IN_YEAR, STAND_IN_YEAR]).years, undefined);
+  const real = { caseLabel: '', years: { firstYear: STAND_IN_YEAR, numYears: 2 } };
+  assert.deepEqual(yearsShown(real, [2020, 2040]).years, { firstYear: 2029, numYears: 2 });
 });
 
 console.log(`\n${passed} checks passed`);

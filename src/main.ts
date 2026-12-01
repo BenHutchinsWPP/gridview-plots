@@ -35,7 +35,7 @@ import {
 // The scope half comes off the Import Dialog, which is the only auxiliary file
 // for which that is true -- see `src/app/import-plan.ts`'s `LimitPlan`.
 import { createLimitsStore } from './limits/store';
-import { YEAR_SLOT_HOURS, yearsStillLoaded, type YearSpan } from './model/calendar';
+import { YEAR_SLOT_HOURS, YEARLESS, yearsStillLoaded, type YearSpan } from './model/calendar';
 import { createScratch, hasData } from './tables/area/kernels';
 import * as longPool from './tables/long/pool';
 import type { GroupEditingHost } from './app/group-editing';
@@ -103,7 +103,6 @@ import { createCalcOperands } from './app/calc-operands';
 import { anyCaseHoldsTable, createCalculations } from './app/calculations';
 import { openCalculationEditor } from './calc/ui/editor';
 import { CALC_TAB_ID, calcIdOf, isCalculationRef } from './calc/ids';
-import { NO_YEAR } from './app/boxes';
 import {
   computeFrame,
   freshnessKey,
@@ -554,8 +553,8 @@ function presentAreas(): Set<string> {
  * account written later in the same drop would otherwise overwrite it.
  * `direction` is the mapping pane's answer on a drop; the editor passes none.
  */
-function applyGroupings(csv: string, direction?: string | null): string[] {
-  const summary = setGroupings(csv, direction);
+function applyGroupings(csv: string, direction?: string | null, fromFile = false): string[] {
+  const summary = setGroupings(csv, direction, { unguard: fromFile });
   const account = groupingNotes(summary, 'Groupings updated');
   groupingsRev++;
   render();
@@ -663,7 +662,7 @@ const dropLoad = createDropLoad({
   loadGroupings(choice, text, fileName) {
     switch (choice.entity) {
       case 'area':
-        return applyGroupings(text, choice.direction);
+        return applyGroupings(text, choice.direction, true);
       case 'bus':
         return busEditing.loadFile(text, choice.mapping, fileName);
       case 'interface':
@@ -829,12 +828,12 @@ function restoreView(
   if (firstArea) setAxis(firstArea.data.areas);
   render();
   setQueryCases();
-  browseDrawer.setSelection(
-    restorePins(loaded.pins, made, (i, perUnit) => {
-      const calc = calcs[i];
-      return calc && calculationRef(calc, i, perUnit);
-    }),
-  );
+  const pinWarnings: string[] = [];
+  const calcRef = (i: number, perUnit: boolean) => {
+    const calc = calcs[i];
+    return calc && calculationRef(calc, i, perUnit);
+  };
+  browseDrawer.setSelection(restorePins(loaded.pins, made, calcRef, pinWarnings));
   if (loaded.layout) charts.setLayout(loaded.layout as SlotType[]);
   charts.setIntervals(loaded.intervals);
   charts.setOverlayYears(loaded.overlayYears);
@@ -854,14 +853,14 @@ function restoreView(
   if (typeof loaded.drawerHeight === 'number') {
     browseDrawer.restoreHeight(loaded.drawerHeight);
   }
-  return restored.warnings;
+  return restored.warnings.concat(pinWarnings);
 }
 
 /** A row's years: a Calculation's are its result's (none when it has none),
  * any other row's are its Case's. */
 function spanOfRow(ref: BrowseRowRef): YearSpan {
   if (isCalculationRef(ref)) {
-    return calcSpanOf(calcIdOf(ref) ?? '') ?? { firstYear: NO_YEAR, numYears: 1 };
+    return calcSpanOf(calcIdOf(ref) ?? '') ?? YEARLESS;
   }
   return views.spanOfCase(ref.caseId);
 }

@@ -22,7 +22,7 @@
 
 import { directionOf, directionSpellings, signOf } from '../../lookups/direction';
 import type { Direction } from '../../lookups/direction';
-import { splitCsvLine } from '../../lookups/parse';
+import { splitCsvLine, unguardCell } from '../../lookups/parse';
 
 export { signOf };
 export type { Direction };
@@ -220,7 +220,7 @@ export function planInterfaceGroups(
   let reversed = 0;
 
   for (let i = 1; i < lines.length; i++) {
-    const cells = splitCsvLine(lines[i]);
+    const cells = splitCsvLine(lines[i]).map(unguardCell);
     const group = (cells[groupAt] ?? '').trim();
     if (group === '') {
       countRefusal(refusals, 'A row has a blank group cell, so it names no group.');

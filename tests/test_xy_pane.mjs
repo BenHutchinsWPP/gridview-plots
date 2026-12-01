@@ -331,7 +331,7 @@ assert.ok(
 // The hover's date carries the pair's year when its Case names one, and
 // none for the stand-in year a line with no Case is counted under.
 {
-  const { NO_YEAR } = await import('../src/app/boxes.ts');
+  const { YEARLESS } = await import('../src/model/calendar.ts');
   const MAR1 = 1440;
   const at = (offset) => (v) => {
     v[MAR1] = 1 + offset;
@@ -339,14 +339,18 @@ assert.ok(
   };
   const pairX = seriesOf('Case 3 · Load', 'MWh', '#1f77b4', at(0));
   const pairY = seriesOf('Case 3 · LMP', '$/MWh', '#ff7f0e', at(10));
-  const heads = (firstYear) => {
-    drawAgain(frameOf([pairX, pairY], { spanOf: () => ({ firstYear, numYears: 1 }) }));
+  const heads = (span) => {
+    drawAgain(frameOf([pairX, pairY], { spanOf: () => span }));
     const [first] = points();
     xyPane.hover(first.px, first.py);
     return tip.children[0].textContent;
   };
-  assert.equal(heads(2035), '2035 Mar 1 · HE 1', 'a one-year 2035 pair names its year');
-  assert.equal(heads(NO_YEAR), 'Mar 1 · HE 1', 'a line with no year prints none');
+  assert.equal(
+    heads({ firstYear: 2035, numYears: 1 }),
+    '2035 Mar 1 · HE 1',
+    'a one-year 2035 pair names its year',
+  );
+  assert.equal(heads(YEARLESS), 'Mar 1 · HE 1', 'a line with no year prints none');
   drawAgain(
     frameOf([pairX, pairY], {
       spanOf: (s) => ({ firstYear: s === pairX ? 2035 : 2036, numYears: 1 }),
@@ -361,7 +365,7 @@ assert.ok(
   );
   drawAgain(
     frameOf([pairX, pairY], {
-      spanOf: (s) => ({ firstYear: s === pairX ? 2035 : NO_YEAR, numYears: 1 }),
+      spanOf: (s) => (s === pairX ? { firstYear: 2035, numYears: 1 } : YEARLESS),
     }),
   );
   const [undated] = points();

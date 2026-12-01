@@ -249,15 +249,20 @@ inline: Area's `groupings` gains a `Sign` column (`added`/`subtracted`),
 and Generator and Bus groups a `reversed` list of `[group, keys]` beside
 `members`. The editors' `Sign` column is written only when a member,
 kept rows included, is −1, and is never `Direction`, which routes a
-dropped file to Interface. All of it is wire format. **A bundle in which
-an Area, Generator or Bus group subtracts a member (a kept row included) is
-version 5** (`SUBTRACTING_VERSION`), every other bundle 4: a build before
-the factor would add that member, and it refuses a version above its own
-instead. An editor's Save CSV has no version, so such a build reads its
-`Sign` column as nothing and adds the member; that is accepted, not fixed.
-Asserted by `tests/test_area_groupings.mjs`, `tests/test_storage.mjs`,
-`tests/test_membership_model.mjs`, `tests/test_generator_groups.mjs`,
-`tests/test_bus_groups.mjs` and `tests/test_detect.mjs`.
+dropped file to Interface. A text cell an editor's Save CSV writes that a
+spreadsheet would run (`guardCell`, `src/lookups/parse.ts`) gets one
+leading `'`, once, by whoever composes it, before any quoting; a file read
+back drops one (`unguardCell`), a bundle never does. All of it is wire
+format. **A bundle in which an Area, Generator or Bus group subtracts a
+member (a kept row included) is version 5** (`SUBTRACTING_VERSION`), every
+other bundle 4: a build before the factor would add that member, and it
+refuses a version above its own instead. An editor's Save CSV has no
+version, so such a build reads its `Sign` column as nothing and adds the
+member; that is accepted, not fixed. Asserted by `tests/test_area_groupings.mjs`,
+`tests/test_storage.mjs`, `tests/test_membership_model.mjs`,
+`tests/test_generator_groups.mjs`, `tests/test_bus_groups.mjs`,
+`tests/test_interface_groups.mjs`, `tests/test_dom_contract.mjs` and
+`tests/test_detect.mjs`.
 
 **Anything a bundle saves against a Case names it by its index in the
 manifest's `cases`, never by a Case id.** Restore mints fresh ids, so id-keyed
@@ -304,8 +309,15 @@ ends in its year (`ALDER [MW] 2036`) and long gains a `Year` column after
 `Series`. A file of one year is the one-year layout byte for byte. The chart
 pane's download is the same wide layout over the years its window touches;
 under "overlay years", over the slot hours its window covers.
-All of it is wire format: spreadsheets are built on these columns. Asserted
-by `tests/test_hourly_csv.mjs` and `tests/test_time_span.mjs`.
+A series name starting with `=`, `+`, `-`, `@`, tab or CR (or apostrophes
+then one) is written with one leading `'` in the header, the `Series`
+cell and the `# Series:` and `# Refused:` lines; a number is never
+guarded. Every `#` line, a descriptor line included, is written
+unquoted, so a spreadsheet splits it at commas: `guardCommentLine` guards each
+segment after the first that itself starts with a trigger (a leading space
+already keeps it text). All of it is wire format: spreadsheets are built on these
+columns. Asserted by `tests/test_hourly_csv.mjs`, `tests/test_browse.mjs`,
+`tests/test_dom_contract.mjs` and `tests/test_time_span.mjs`.
 
 ### UI
 

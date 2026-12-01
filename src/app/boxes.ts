@@ -17,6 +17,7 @@ import {
   MONTH_NAMES,
   SEASON_NAMES,
   YEAR_SLOT_HOURS,
+  YEARLESS,
   type YearSpan,
 } from '../model/calendar';
 import { quantiles, type Quantiles } from '../tables/area/kernels';
@@ -45,20 +46,6 @@ const BOX_DIMS: Partial<
   dayOfWeek: { keys: DAY_NAMES.map((label, i) => ({ key: i, label })), of: getDayOfWeek },
   season: { keys: SEASON_NAMES.map((label, i) => ({ key: i, label })), of: getSeason },
 };
-
-/**
- * The year a series is partitioned by when nothing states one -- a series with
- * no `caseId`, or a case none of whose tables carries a year.
- *
- * Not any year will do: it decides whether the slot's Feb 29 is a real day.
- * 2029 is not a leap year, so its Feb 29 is phantom and holds no hours, and
- * its Jan 1 is a Monday as in 2024, so weekdays match 2024's through Feb 28.
- * Beyond that it only picks the weekdays, which such a series has none of in
- * truth, so it is one constant for every caller to share: the box plot and
- * the interval pane would otherwise disagree about a Monday. Changing it
- * moves the weekday of every series with no stated year.
- */
-export const NO_YEAR = 2029;
 
 /**
  * Boxes partition a series rather than duplicating it, so K boxes cost
@@ -96,8 +83,7 @@ export function computeBoxes(
   // calendar dimension pools every year it holds.
   const calendars = new Map<string, Uint32Array>();
   const spanOfLine = (entry: CaseSeries): YearSpan =>
-    entry.span ??
-    (entry.spec?.caseId ? spanOf(entry.spec.caseId) : { firstYear: NO_YEAR, numYears: 1 });
+    entry.span ?? (entry.spec?.caseId ? spanOf(entry.spec.caseId) : YEARLESS);
   const calendarOf = ({ firstYear, numYears }: YearSpan): Uint32Array => {
     const key = `${firstYear}:${numYears}`;
     let calendar = calendars.get(key);
@@ -114,10 +100,10 @@ export function computeBoxes(
 
   // By year, a category is one year and a line's hours are its slot for that
   // year. A line with no stated year has no box here rather than one under
-  // `NO_YEAR`, which must never print.
+  // the stand-in year, which must never print.
   const statedSpan = (entry: CaseSeries): YearSpan | null => {
     const span = spanOfLine(entry);
-    return span.firstYear === NO_YEAR ? null : span;
+    return span.yearless ? null : span;
   };
   const categories: { key: number; label: string }[] = [];
   if (dim === 'year') {

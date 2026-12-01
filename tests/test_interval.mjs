@@ -28,7 +28,7 @@ const {
 } = await import('../src/ui/panes/interval.ts');
 const xyColour = await import('../src/ui/panes/xy-colour.ts');
 const { weekdayOf, weekdaysOver } = await import('../src/model/date-range.ts');
-const { NO_YEAR } = await import('../src/app/boxes.ts');
+const { STAND_IN_YEAR, YEARLESS } = await import('../src/model/calendar.ts');
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relative) => readFileSync(join(root, relative), 'utf8');
@@ -201,16 +201,16 @@ check('a span’s days skip each phantom Feb 29 and keep 2036’s', () => {
 });
 
 check('a line with no year prints none, and counts its slots instead', () => {
-  const one = cutPeriods(indexes(), 'day', (day) => weekdayOf(NO_YEAR, day));
+  const one = cutPeriods(indexes(), 'day', (day) => weekdayOf(STAND_IN_YEAR, day));
   assert.equal(
     one[0].label,
-    `${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][weekdayOf(NO_YEAR, 0)]} Jan 1`,
+    `${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][weekdayOf(STAND_IN_YEAR, 0)]} Jan 1`,
   );
-  const noYear = weekdaysOver(NO_YEAR, 2);
+  const noYear = weekdaysOver(STAND_IN_YEAR, 2);
   const two = cutPeriods(spanIndexes(2), 'month', (day) => noYear[day]);
   assert.deepEqual([two[0].label, two[12].label], ['year 1 Jan', 'year 2 Jan']);
   for (const period of [...one, ...two]) {
-    assert.ok(!period.label.includes(String(NO_YEAR)), period.label);
+    assert.ok(!period.label.includes(String(STAND_IN_YEAR)), period.label);
   }
 });
 
@@ -308,8 +308,10 @@ check('the adapter draws one series, and its Figure names the rest as left out',
   assert.equal(weekdays[0], weekdayOf(2023, 0), "the weekdays are the series' own year's");
   assert.equal(weekdays[59], -1, '2023 has no Feb 29, so it has no weekday');
   assert.equal(shot.capture.interval.firstYear, 2023, 'a one-year Case’s labels carry its year');
-  pane.draw(frameOf([series('SAMPLE A')], { spanOf: () => ({ firstYear: NO_YEAR, numYears: 1 }) }));
-  assert.equal(pane.figure.capture().capture.interval.firstYear, undefined, 'NO_YEAR is no year');
+  pane.draw(frameOf([series('SAMPLE A')], { spanOf: () => YEARLESS }));
+  assert.equal(pane.figure.capture().capture.interval.firstYear, undefined, 'YEARLESS is no year');
+  pane.draw(frameOf([series('SAMPLE A')], { spanOf: () => ({ firstYear: 2029, numYears: 1 }) }));
+  assert.equal(pane.figure.capture().capture.interval.firstYear, 2029, 'a real 2029 is a year');
   pane.leave();
   assert.equal(pane.figure.capture(), null, 'a pane that left the type has nothing to capture');
 });

@@ -385,7 +385,15 @@ export function restoreBundle(
     pins:
       manifest.pins ??
       savePins(
-        manifest.selections ?? [],
+        // Untrusted: only records with a record `ref` can be read as pins.
+        (Array.isArray(manifest.selections) ? manifest.selections : []).filter(
+          (entry) =>
+            typeof entry === 'object' &&
+            entry !== null &&
+            typeof entry.ref === 'object' &&
+            entry.ref !== null &&
+            !Array.isArray(entry.ref),
+        ),
         manifest.cases.map((entry) => entry.id),
       ),
     layout: manifest.layout,

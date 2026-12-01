@@ -414,9 +414,11 @@ const GOLDEN_STATS_CSV = [
   assert.equal(displayCell(0.004, 'ratio'), '<1%');
   assert.equal(displayCell(-0.004, 'ratio'), '>-1%');
   ok('a ratio renders whole percent, with the same honesty at the bottom of its range');
-  assert.equal(displayCell(8760, 'count'), '8760');
   assert.equal(displayCell(10001, 'count'), '10001');
   ok('a count is a bare whole number — an id that grew a separator would be a different id');
+  assert.equal(displayCell(8760, 'hours'), '8,760');
+  assert.equal(displayCell(10001, 'hours'), '10,001');
+  ok('an hours count reads with a thousands separator');
 }
 
 // -------------------------------------------------------- the selection
@@ -499,6 +501,15 @@ const GOLDEN_STATS_CSV = [
   assert.equal(selection.isPinned('a'), false);
   assert.equal(selection.list().length, 2);
   ok('restore populates the SelectionStore with pinned rows and their held colors');
+
+  selection.restore([
+    { ref: { ...ref('twice'), label: 'first' }, color: 'blue' },
+    { ref: { ...ref('twice'), label: 'second' }, color: 'red' },
+  ]);
+  assert.equal(selection.list().length, 1);
+  assert.equal(selection.colorOf('twice'), 'blue');
+  assert.equal(selection.list()[0].ref.label, 'first');
+  ok('a restore that meets one row id twice keeps the first pin, its colour and its label');
 }
 
 // ------------------------------------------------------- the Generator tab
@@ -583,7 +594,7 @@ const table = (data) => ({
   ok('an unlisted unit has no nameplate, so its capacity factor is blank');
   assert.equal(column('stat.cf').label, 'Cap factor (%)');
   assert.equal(column('stat.cf').cellClass, 'ratio');
-  assert.equal(column('stat.n').cellClass, 'count');
+  assert.equal(column('stat.n').cellClass, 'hours');
   assert.equal(column('list.Bus ID').cellClass, 'count');
   assert.equal(column('stat.mean').cellClass, 'quantity');
   ok(
@@ -3902,6 +3913,42 @@ const interfaceTableIn = (data) => ({
   );
 }
 
+// The drawer CSV guards a text cell and a column label a spreadsheet would run,
+// and leaves every number as it is.
+{
+  const tab = fakeTab(
+    [
+      { key: 'name', label: '=Name', kind: 'text' },
+      { key: 'mw', label: '-MW', kind: 'number', computed: true },
+    ],
+    [
+      ['=SAMPLE_A', -5],
+      ['-SAMPLE_B, C', 3],
+      ['@x', null],
+    ],
+  );
+  const meta = { hourFilter: 'all hours', variable: 'v', caseLabel: CASE_LABELS };
+  const lines = browseTableCsv(tab, NO_VIEW, meta).split('\n');
+  assert.equal(lines[4], "'=Name,'-MW");
+  assert.equal(lines[5], "'=SAMPLE_A,-5");
+  assert.equal(lines[6], '"\'-SAMPLE_B, C",3');
+  assert.equal(lines[7], "'@x,");
+  ok('the drawer CSV guards text cells and labels, never a number, quoting after the guard');
+
+  // The descriptor's `#` lines are unquoted: a comma starts a spreadsheet cell.
+  const odd = fakeTab([{ key: 'name', label: 'Name', kind: 'text' }], [['SAMPLE_A']]);
+  const oddMeta = { hourFilter: 'all hours,=1+1', caseLabel: () => 'Case,=2+2' };
+  const head = browseTableCsv(odd, NO_VIEW, oddMeta)
+    .split('\n')
+    .filter((line) => line.startsWith('#'));
+  assert.ok(head.includes("# Hours: all hours,'=1+1"), head.join('|'));
+  assert.ok(
+    head.some((l) => l.includes(",'=2+2")),
+    head.join('|'),
+  );
+  ok('the drawer CSV descriptor guards a segment after a comma');
+}
+
 // ---------------------------------------------------------- the CSV export
 //
 // Full precision (a ratio as the ratio), and `#` provenance lines stating
@@ -4649,10 +4696,10 @@ const interfaceTableIn = (data) => ({
     columns.every((column) => column.computed === true),
     'a computed number must say so -- a derived figure that looks stored is how this table lies',
   );
-  assert.equal(by.get('stat.n').cellClass, 'count');
+  assert.equal(by.get('stat.n').cellClass, 'hours');
   assert.equal(by.get('stat.max').cellClass, 'quantity');
   for (const key of ['stat.nPos', 'stat.nNeg', 'stat.nZero']) {
-    assert.equal(by.get(key).cellClass, 'count', `${key} is a count`);
+    assert.equal(by.get(key).cellClass, 'hours', `${key} is an hours count`);
   }
   assert.equal(by.get('stat.meanNeg').cellClass, 'quantity');
   assert.deepEqual(
@@ -4676,9 +4723,9 @@ const interfaceTableIn = (data) => ({
   assert.equal(asRatio.get('stat.mean').label, 'Average (%)');
   assert.equal(asRatio.get('stat.n').label, 'Hours');
   assert.equal(asRatio.get('stat.max').cellClass, 'ratio');
-  assert.equal(asRatio.get('stat.n').cellClass, 'count');
+  assert.equal(asRatio.get('stat.n').cellClass, 'hours');
   assert.equal(asRatio.get('stat.nPos').label, 'Count(>0)');
-  assert.equal(asRatio.get('stat.nZero').cellClass, 'count');
+  assert.equal(asRatio.get('stat.nZero').cellClass, 'hours');
   assert.equal(asRatio.get('stat.meanPos').label, 'Avg(>0) (%)');
   assert.equal(asRatio.get('stat.meanNeg').cellClass, 'ratio');
   assert.equal(displayCell(asRatio.get('stat.mean').value(0), 'ratio'), '43%');
@@ -4892,11 +4939,27 @@ const interfaceTableIn = (data) => ({
   assert.equal(withoutEmptyRows(statless), statless);
   ok('a tab with every row valued, or no Hours column, is returned as is');
 
+  const cols = [{ key: 'name' }, { key: 'stat.max' }];
+  const swTab = {
+    ...shaped,
+    rowSwitches: new Map([['name', (r) => ({ tag: `ctl${r}` })]]),
+  };
+  const swKept = withoutEmptyRows(swTab);
+  assert.deepEqual(rowExtras(swTab, cols, 2).switches, [{ tag: 'ctl2' }, undefined]);
+  assert.deepEqual(rowExtras(swKept, cols, 1).switches, [{ tag: 'ctl3' }, undefined]);
+  assert.strictEqual(rowExtras(tab, cols, 0).switches, rowExtras(tab, cols, 1).switches);
+  assert.equal(rowExtras(tab, cols, 0).switches.length, 0);
+  ok(
+    "rowExtras carries each row's switch controls, through the kept-row map; tabs without switches share one empty array",
+  );
+
   const drawer = readFileSync(new URL('../src/ui/browse-drawer.ts', import.meta.url), 'utf8');
   assert.equal(drawer.match(/withoutEmptyRows\(source\.build\(/g)?.length, 2);
   const selected = drawer.slice(drawer.indexOf('function buildSelectedTab'));
   assert.ok(!selected.slice(0, selected.indexOf('\n  function ', 1)).includes('withoutEmptyRows'));
   ok('the drawer drops empty rows from both builds of a kind tab, never from Selected');
+  assert.match(drawer, /if \(isCountStat\(stat\.key\)\) return 'hours';/);
+  ok("the Selected tab's Hours column is class hours, as on a kind tab");
 }
 
 {

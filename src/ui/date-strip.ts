@@ -14,7 +14,6 @@
 // and selects, and the strip is a focusable div: an arrow let through would
 // also reach the section's shortcuts.
 
-import { NO_YEAR } from '../app/boxes';
 import {
   DAY_NAMES,
   isLeapYear,
@@ -23,6 +22,7 @@ import {
   SLOT_MONTH_LENGTHS,
   SLOT_MONTH_STARTS,
   YEAR_SLOT_DAYS,
+  YEARLESS,
   type YearSpan,
 } from '../model/calendar';
 import {
@@ -380,7 +380,7 @@ export function createDateStrip(
     // neither a day nor any hours. The chosen dates fall in every kept year of
     // a span, so a Case's hours are theirs in each of those years; the Years
     // filter shrinks the count, never the whole it is out of.
-    const counted = spans.length > 0 ? spans : [{ firstYear: NO_YEAR, numYears: 1 }];
+    const counted = spans.length > 0 ? spans : [YEARLESS];
     const ofHours = mostRealHours(counted);
     const keptLoaded = years.filter((year) => kept?.has(year) ?? true);
     const phantomFeb29 =

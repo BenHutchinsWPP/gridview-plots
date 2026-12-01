@@ -19,6 +19,7 @@ const {
   coefficientsOfGroup,
   exportGroupings,
   setGroupings,
+  unguardPairs,
 } = await import('../src/tables/area/groupings.ts');
 
 let checks = 0;
@@ -188,6 +189,22 @@ await check('groupings that are not text are refused with a plain message', () =
 await check('Name and Grouping stay positional whatever they are called', () => {
   setGroupings('Area,Zone\nSAMPLE_AREA_1,SAMPLE_ZONE_N\n');
   assert.deepEqual(areasIn('SAMPLE_ZONE_N'), ['SAMPLE_AREA_1']);
+});
+
+await check('a file read drops one guard; Apply and a bundle keep a real quote', () => {
+  setGroupings("Name,Grouping\n'-SAMPLE_AREA_1,'=Peak\n", undefined, { unguard: true });
+  assert.deepEqual(areasIn('=Peak'), ['-SAMPLE_AREA_1']);
+  assert.equal(exportGroupings(), 'Name,Grouping\n-SAMPLE_AREA_1,=Peak\n');
+  // The editor's Load CSV unguards the text before it closes.
+  assert.equal(
+    unguardPairs("Name,Grouping\n'-SAMPLE_AREA_1,'=Peak\n"),
+    'Name,Grouping\n-SAMPLE_AREA_1,=Peak\n',
+  );
+  assert.equal(unguardPairs("Name,Grouping\n''=X,G\n"), "Name,Grouping\n'=X,G\n");
+  // No option: a real name that begins with a quote stays verbatim.
+  setGroupings("Name,Grouping\n'=x,G\n");
+  assert.deepEqual(areasIn('G'), ["'=x"]);
+  assert.equal(exportGroupings(), "Name,Grouping\n'=x,G\n");
 });
 
 console.log(`${checks} checks passed`);

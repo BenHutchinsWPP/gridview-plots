@@ -17,8 +17,7 @@
 
 import { scaleOf, scalesOf } from '../../series/scales';
 import uPlot from 'uplot';
-import { YEAR_SLOT_HOURS, yearHours } from '../../model/calendar';
-import { NO_YEAR } from '../../app/boxes';
+import { STAND_IN_YEAR, YEAR_SLOT_HOURS, yearHours } from '../../model/calendar';
 import { checkStackOverlap, stackOrder } from '../../series/model';
 import { shade, withAlpha } from '../palette';
 import { axisHour, hourLabel, timeAxis } from '../chart-format';
@@ -32,7 +31,7 @@ import type { CaseSeries, ChartsInput, DrawnLimit } from '../charts';
 import { rangeHours, rangeOfHours, setLabel, type DateSet } from '../../model/date-range';
 import {
   figureShot,
-  hasYear,
+  statedYearOf,
   pinnedOf,
   yearsShown,
   type FigureShot,
@@ -84,14 +83,14 @@ function spanAxisOf(
   lines: readonly CaseSeries[],
   limits: readonly DrawnLimit[],
 ): SpanAxis {
-  const yearOf = (line: CaseSeries) => input.spanOf?.(line).firstYear;
+  const yearOf = (line: CaseSeries) => statedYearOf(input, line);
   let origin: number | undefined;
   for (const line of lines) {
     const year = yearOf(line);
-    if (hasYear(year) && (origin === undefined || year < origin)) origin = year;
+    if (year !== undefined && (origin === undefined || year < origin)) origin = year;
   }
   const offsetOf = (year: number | undefined) =>
-    origin === undefined || !hasYear(year) ? 0 : (year - origin) * YEAR_SLOT_HOURS;
+    origin === undefined || year === undefined ? 0 : (year - origin) * YEAR_SLOT_HOURS;
   const lineOffset = (line: CaseSeries) => offsetOf(yearOf(line));
   let end = YEAR_SLOT_HOURS;
   for (const line of lines) end = Math.max(end, lineOffset(line) + (line.values?.length ?? 0));
@@ -141,14 +140,14 @@ function yearLinesOf(input: ChartsInput, lines: readonly CaseSeries[]): YearLine
   return lines.flatMap((line) => {
     const all = line.values;
     if (!all) return [];
-    const first = input.spanOf?.(line).firstYear;
+    const first = statedYearOf(input, line);
     const held: { slot: number; values: Float32Array }[] = [];
     for (let slot = 0; slot * YEAR_SLOT_HOURS < all.length; slot++) {
       const values = all.subarray(slot * YEAR_SLOT_HOURS, (slot + 1) * YEAR_SLOT_HOURS);
       if (values.some((value) => !Number.isNaN(value))) held.push({ slot, values });
     }
     return held.map(({ slot, values }, i) => {
-      const year = hasYear(first) ? first + slot : undefined;
+      const year = first !== undefined ? first + slot : undefined;
       return {
         line,
         year,
@@ -612,7 +611,7 @@ export function createTimeAdapter(host: PaneHost): PaneAdapter {
   function datesNote(input: ChartsInput, dates: DateSet, slot: number): void {
     const { axis } = state;
     if (!axis) return;
-    const yearOf = (s: number) => (hasYear(axis.origin) ? axis.origin + s : undefined);
+    const yearOf = (s: number) => (axis.origin !== undefined ? axis.origin + s : undefined);
     const slots = axis.length / YEAR_SLOT_HOURS;
     let kept = 0;
     let held = 0;
@@ -892,7 +891,7 @@ export function createTimeAdapter(host: PaneHost): PaneAdapter {
     const drawnYears = new Map<number, boolean>();
     for (const entry of lines) {
       if (!entry.overlay) continue;
-      const year = entry.overlay.year ?? NO_YEAR;
+      const year = entry.overlay.year ?? STAND_IN_YEAR;
       const skips = entry.facets?.years?.skipsLeapDay === true;
       drawnYears.set(year, (drawnYears.get(year) ?? true) && skips);
     }

@@ -680,7 +680,7 @@ export function createBrowseWiring(host: BrowseWiringHost) {
         variable: VariableSwitch;
         percent: PercentSwitch;
         case: CaseSwitch;
-        /** One pin's own switches, by row id, filled as its row paints. */
+        /** One pin's own switches, by row id, filled as the Selected tab's rows are built. */
         row(rowId: string): SwitchAnswers;
       }
     | undefined;

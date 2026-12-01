@@ -95,6 +95,32 @@ export function draftOf(calc: Calculation, units: readonly UnitChoice[]): Draft 
   };
 }
 
+/** Whether `now` differs from the draft as the editor opened. Selection and
+ * the id are UI state; an edit undone by hand is no change. */
+export function draftChanged(opened: Draft, now: Draft): boolean {
+  return (
+    opened.name !== now.name ||
+    opened.unit !== now.unit ||
+    opened.custom !== now.custom ||
+    opened.temporal !== now.temporal ||
+    opened.formula !== now.formula ||
+    opened.operands.length !== now.operands.length ||
+    opened.operands.some((operand, index) => !sameValue(operand, now.operands[index]))
+  );
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => key in right && sameValue(left[key], right[key]))
+  );
+}
+
 export interface PickPath {
   readonly caseId?: string;
   readonly tableId?: string;

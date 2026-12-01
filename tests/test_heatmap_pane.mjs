@@ -37,7 +37,7 @@ import { installFakeDom, stubHost, frameOf } from './test_fixtures_dom.mjs';
 installFakeDom();
 const { createHeatmapAdapter, heatmapScale, viridisColor, coolwarmColor, HEATMAP_EMPTY } =
   await import('../src/ui/panes/heatmap.ts');
-import { YEAR_SLOT_HOURS } from '../src/model/calendar.ts';
+import { YEAR_SLOT_HOURS, YEARLESS } from '../src/model/calendar.ts';
 const { hourLabel } = await import('../src/ui/chart-format.ts');
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -250,6 +250,28 @@ const spanInput = (over = {}) => ({ spanOf: () => ({ firstYear: 2035, numYears: 
   assert.deepEqual(capture.years, [2035, 2036, 2037], 'the figure stacks the same years');
   assert.equal(capture.lines[0].values.length, 3 * YEAR_SLOT_HOURS);
   assert.equal(capture.realHours, 8760 + 8784 + 8760, 'out of the real hours of those years');
+}
+
+{
+  // A line with no stated year has no year for the Years filter to drop, and
+  // prints none; a real 2029 is a year like any other.
+  const { host } = stubHost();
+  const pane = createHeatmapAdapter(host);
+  pane.draw(frameOf([spanSeries], { spanOf: () => YEARLESS, years: new Set([2035]) }));
+  const cells = host.canvas.context.calls.filter((c) => c.op === 'fillRect');
+  assert.equal(cells.length, 3 * YEAR_SLOT_HOURS + 1, 'every band kept');
+  const texts = host.canvas.context.calls.filter((c) => c.op === 'fillText').map((c) => c.text);
+  assert.ok(!texts.includes('2029') && !texts.includes('2030'), texts.join(' '));
+  assert.equal(pane.figure.capture().capture.years, undefined);
+
+  const real = stubHost();
+  const realPane = createHeatmapAdapter(real.host);
+  const two = { ...spanSeries, values: spanValues.slice(0, 2 * YEAR_SLOT_HOURS) };
+  realPane.draw(frameOf([two], { spanOf: () => ({ firstYear: 2029, numYears: 2 }) }));
+  const realTexts = real.host.canvas.context.calls
+    .filter((c) => c.op === 'fillText')
+    .map((c) => c.text);
+  assert.ok(realTexts.includes('2029') && realTexts.includes('2030'), realTexts.join(' '));
 }
 
 {

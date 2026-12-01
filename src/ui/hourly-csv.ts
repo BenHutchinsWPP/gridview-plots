@@ -15,15 +15,15 @@
 //     `0.42100000000000004`, and the percent was already the exact text.
 
 import { dayOfMonth, monthOf } from './chart-format';
-import { csvField } from '../lookups/parse';
+import { csvField, guardCell, guardCommentLine } from '../lookups/parse';
 import {
   MONTH_NAMES,
   SLOT_MONTH_STARTS,
   YEAR_SLOT_HOURS,
   isLeapYear,
+  statedFirstYear,
   type YearSpan,
 } from '../model/calendar';
-import { NO_YEAR } from '../app/boxes';
 import { filterEntryText, kindNoun, shortLabels, type SeriesFacets } from '../series/label';
 
 /** The hour columns, in the order `hourFields` writes them. HourOfYear is
@@ -157,15 +157,16 @@ export function namesYears(entries: readonly { readonly span: YearSpan }[]): boo
   const years = new Set<number>();
   for (const { span } of entries) {
     if (span.numYears > 1) return true;
-    if (span.firstYear !== NO_YEAR) years.add(span.firstYear);
+    const year = statedFirstYear(span);
+    if (year !== undefined) years.add(year);
   }
   return years.size > 1;
 }
 
-/** A year as a column name or `Year` cell names it: blank for a series with
- * no Case year, whose stand-in must never print. */
-function yearText(year: number): string {
-  return year === NO_YEAR ? '' : String(year);
+/** A year of `span` as a column name or `Year` cell names it: blank for a
+ * series with no Case year, whose stand-in must never print. */
+function yearText(span: YearSpan, year: number): string {
+  return span.yearless ? '' : String(year);
 }
 
 /** A column header under `namesYears`: the series' name and its year. */
@@ -184,7 +185,7 @@ export function wideColumns(
     yearsOf(entry.span).map((year, i) => ({
       series,
       year: i,
-      name: withYears ? yearColumnName(names[series], yearText(year)) : names[series],
+      name: withYears ? yearColumnName(names[series], yearText(entry.span, year)) : names[series],
     })),
   );
 }
@@ -216,19 +217,18 @@ const orNone = (text: string | undefined): string => (text ? text : 'none');
 function keyFields(entry: HourlyEntry, withYears: boolean): [string, string][] {
   const { facets, span } = entry;
   const last = span.firstYear + span.numYears - 1;
-  const years =
-    span.firstYear === NO_YEAR
-      ? 'none'
-      : span.numYears > 1
-        ? `${span.firstYear}–${last}`
-        : String(span.firstYear);
+  const years = span.yearless
+    ? 'none'
+    : span.numYears > 1
+      ? `${span.firstYear}–${last}`
+      : String(span.firstYear);
   return [
     ['Kind', kindNoun(facets.kind)],
     ['Case', orNone(facets.caseLabel)],
     ['Subject', facets.subject],
     ['Group-by', orNone(facets.groupBy)],
     ['Filters', orNone(facets.filters?.map(filterEntryText).join('; '))],
-    ['Variable', facets.variable],
+    ['Variable', orNone(facets.variable)],
     ['Unit', unitOf(entry)],
     // `% of limit` names a percent's divisor; the cells are ratios of it.
     ['Divisor', orNone(facets.range?.replace(/^% of /, ''))],
@@ -272,7 +272,7 @@ function refusalLines(entries: readonly HourlyEntry[], names: readonly string[])
   entries.forEach((entry, i) => {
     if (!entry.refusal) return;
     const list = byReason.get(entry.refusal) ?? [];
-    list.push(names[i]);
+    list.push(guardCell(names[i]));
     byReason.set(entry.refusal, list);
   });
   return [...byReason].map(([reason, list]) => {
@@ -292,7 +292,7 @@ function longColumns(withYears: boolean): string {
 
 /** The wide layout's column header over these column names. */
 export function wideHeaderLine(names: readonly string[]): string {
-  return [...HOUR_COLUMNS, ...names.map(csvField)].join(',');
+  return [...HOUR_COLUMNS, ...names.map((name) => csvField(guardCell(name)))].join(',');
 }
 
 /**
@@ -308,17 +308,20 @@ export function hourlyHeader(
   notes: readonly string[],
 ): string {
   const withYears = namesYears(entries);
-  const lines = [
+  const comments = [
     ...descriptor,
     ...sharedLine(entries, withYears),
     ...entries.map(
       (entry, i) =>
-        `# Series: ${names[i]} | ${keyFields(entry, withYears)
+        `# Series: ${guardCell(names[i])} | ${keyFields(entry, withYears)
           .map(([label, value]) => `${label}: ${value}`)
           .join(' | ')}`,
     ),
     ...warningLines(entries, notes),
     ...refusalLines(entries, names),
+  ].map(guardCommentLine);
+  const lines = [
+    ...comments,
     '',
     layout === 'wide'
       ? wideHeaderLine(wideColumns(entries, names).map((column) => column.name))
@@ -377,10 +380,10 @@ export function longRows(
   span: YearSpan,
   withYears: boolean,
 ): string {
-  const head = csvField(name) + ',';
+  const head = csvField(guardCell(name)) + ',';
   let out = '';
   yearsOf(span).forEach((year, i) => {
-    const lead = withYears ? `${head}${yearText(year)},` : head;
+    const lead = withYears ? `${head}${yearText(span, year)},` : head;
     const slot = values?.subarray(i * YEAR_SLOT_HOURS, (i + 1) * YEAR_SLOT_HOURS) ?? null;
     const leap = isLeapYear(year);
     for (let hour = 0; hour < YEAR_SLOT_HOURS; hour++) {
@@ -426,7 +429,13 @@ export function hourlyFileBound(
   names.forEach((name, i) => {
     rowsBytes +=
       longRowCount(entries[i].span) *
-      (utf8Bytes(csvField(name)) + 1 + year + HOUR_FIELDS_MAX_CHARS + 1 + CELL_MAX_CHARS + 1);
+      (utf8Bytes(csvField(guardCell(name))) +
+        1 +
+        year +
+        HOUR_FIELDS_MAX_CHARS +
+        1 +
+        CELL_MAX_CHARS +
+        1);
   });
   return headerBytes + rowsBytes;
 }

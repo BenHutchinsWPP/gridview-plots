@@ -1,7 +1,9 @@
 // src/ui/confirm-allocation.ts
 //
-// The second click before a very large allocation, shared by every picker
-// with a "Keep everything" so they cannot drift apart. **The wording never
+// One two-button confirm, shared so the large-allocation and discard
+// questions behave alike: the second click before a very large allocation in
+// every picker with a "Keep everything", and the one before a backdrop click
+// throws a changed editor draft away. **The wording never
 // predicts success or failure**: whether a multi-hundred-MB `Float32Array` is
 // served depends on the browser, device and tab, so it states the arithmetic
 // and hands the choice over.
@@ -58,7 +60,28 @@ export function confirmLargeDownload(bytes: number, what: string): Promise<boole
 
 function confirmLarge(bytes: number, wording: Wording): Promise<boolean> {
   if (bytes <= LARGE_ALLOCATION_BYTES) return Promise.resolve(true);
+  return confirmChoice({
+    title: 'That is a lot of memory',
+    readout: wording.readout,
+    body: wording.body,
+    go: wording.go,
+    stay: 'Go back',
+  });
+}
 
+/** What a two-button question says. `stay` is the cautious answer: it is the
+ * primary, focused button and what Escape means. */
+interface Choice {
+  readonly title: string;
+  readonly readout?: string;
+  readonly body?: string;
+  readonly go: string;
+  readonly stay: string;
+}
+
+/** `true` for `go`. Appended to `body`, so it is the topmost modal over the
+ * dialog that asked. */
+export function confirmChoice(choice: Choice): Promise<boolean> {
   return new Promise((resolve) => {
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
@@ -67,46 +90,52 @@ function confirmLarge(bytes: number, wording: Wording): Promise<boolean> {
     backdrop.appendChild(modal);
 
     const title = document.createElement('h2');
-    title.textContent = 'That is a lot of memory';
+    title.textContent = choice.title;
     modal.appendChild(title);
 
-    const readout = document.createElement('p');
-    readout.className = 'modal-readout';
-    readout.textContent = wording.readout;
-    modal.appendChild(readout);
-
-    const body = document.createElement('p');
-    body.className = 'modal-subtitle';
-    body.textContent = wording.body;
-    modal.appendChild(body);
+    if (choice.readout !== undefined) {
+      const readout = document.createElement('p');
+      readout.className = 'modal-readout';
+      readout.textContent = choice.readout;
+      modal.appendChild(readout);
+    }
+    if (choice.body !== undefined) {
+      const body = document.createElement('p');
+      body.className = 'modal-subtitle';
+      body.textContent = choice.body;
+      modal.appendChild(body);
+    }
 
     const actions = document.createElement('div');
     actions.className = 'modal-actions';
     const anyway = document.createElement('button');
     anyway.type = 'button';
     anyway.className = 'btn';
-    anyway.textContent = wording.go;
+    anyway.textContent = choice.go;
     const back = document.createElement('button');
     back.type = 'button';
     // The primary button is the cautious one: this dialog is only ever
     // reached by a click that already said "everything".
     back.className = 'btn btn-primary';
-    back.textContent = 'Go back';
+    back.textContent = choice.stay;
     actions.append(anyway, back);
     modal.appendChild(actions);
 
+    // Focus goes back to where it was, so typing continues in the editor.
+    const before = document.activeElement;
     function close(result: boolean): void {
       backdrop.remove();
       document.removeEventListener('keydown', onKey, true);
+      if (before instanceof HTMLElement && before.isConnected) before.focus();
       resolve(result);
     }
-    // Capture phase, and it stops propagation: the picker underneath still
-    // has its own Escape handler on `document`, and an Escape meant for this
-    // dialog must not also close the picker behind it.
+    // Capture phase, and it stops propagation of every key: the dialog
+    // underneath has its own Escape handler on `document`, and the shell's
+    // shortcuts must not act behind a modal. Stopping propagation leaves the
+    // default action, so Tab, Enter and Space still work on these buttons.
     function onKey(event: KeyboardEvent): void {
-      if (event.key !== 'Escape') return;
       event.stopPropagation();
-      close(false);
+      if (event.key === 'Escape') close(false);
     }
     document.addEventListener('keydown', onKey, true);
     anyway.addEventListener('click', () => close(true));
@@ -114,5 +143,15 @@ function confirmLarge(bytes: number, wording: Wording): Promise<boolean> {
 
     document.body.appendChild(backdrop);
     back.focus();
+  });
+}
+
+/** The second click before a backdrop click throws a changed draft away. */
+export function confirmDiscard(): Promise<boolean> {
+  return confirmChoice({
+    title: 'Discard your changes?',
+    body: 'Closing now drops what you changed since this editor opened.',
+    go: 'Discard',
+    stay: 'Keep editing',
   });
 }

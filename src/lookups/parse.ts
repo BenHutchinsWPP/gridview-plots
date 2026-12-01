@@ -1,7 +1,8 @@
 // src/lookups/parse.ts
 //
 // Reading a BusList or GeneratorList CSV into rows, and rows into a
-// LookupTable; also `csvField`, the cell writer that pairs with the reader.
+// LookupTable; also `csvField`, the cell writer that pairs with the reader,
+// and the formula guard (`guardCell`) every CSV writer shares.
 // No wasm: these lists are a few MB (hourly exports are hundreds), so a plain
 // JS parse at drop time is enough. It does need a real CSV reader:
 // GeneratorList's `Long Name` is quoted and contains commas.
@@ -58,6 +59,39 @@ export function splitCsvLine(line: string): string[] {
  * carry it. */
 export function csvField(value: string): string {
   return /[",;\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+const NUMERIC_LITERAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+const GUARD_TRIGGER = /^'*[=+\-@\t\r]/;
+const GUARDED = /^'+[=+\-@\t\r]/;
+
+/** A text cell a spreadsheet would run as a formula (leading `=`, `+`, `-`,
+ * `@`, tab or CR, after any run of `'`) gets one leading `'`. A numeric
+ * literal is never guarded. The run of `'` is guarded too, so
+ * `unguardCell(guardCell(x)) === x` for every x. Guard before quoting:
+ * `csvField(guardCell(x))`, and only once per cell. */
+export function guardCell(text: string): string {
+  if (NUMERIC_LITERAL.test(text)) return text;
+  return GUARD_TRIGGER.test(text) ? `'${text}` : text;
+}
+
+/** A `#` comment line, one guard per comma-separated segment after the first.
+ * The line is written unquoted, so a spreadsheet splits it at commas and each
+ * later segment is a cell of its own. Only a segment whose FIRST character is
+ * a trigger is guarded: a leading space already keeps Excel and LibreOffice
+ * from running the cell, so `, =x` stays as written and the common
+ * `# Cases: A, B` line keeps its bytes. Once per line, never on a guarded
+ * line. */
+export function guardCommentLine(line: string): string {
+  return line
+    .split(',')
+    .map((segment, i) => (i === 0 ? segment : guardCell(segment)))
+    .join(',');
+}
+
+/** Drops the one `'` `guardCell` added; for cells read from a file only. */
+export function unguardCell(text: string): string {
+  return GUARDED.test(text) ? text.slice(1) : text;
 }
 
 /** A BANNER line: text in the first cell, every other cell empty. The lists

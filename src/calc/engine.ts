@@ -16,7 +16,13 @@
 // is a copy.
 
 import { applyMask, isAllZero, quantiles, stats } from '../kernels';
-import { YEAR_SLOT_HOURS, buildCalendar, buildMask, FEB_29_HOUR } from '../model/calendar';
+import {
+  YEAR_SLOT_HOURS,
+  buildCalendar,
+  buildMask,
+  FEB_29_HOUR,
+  statedFirstYear,
+} from '../model/calendar';
 import type { YearSpan } from '../model/calendar';
 import type { Filters } from '../model/types';
 import { PERCENT, normalizeToRange, rangeLabel } from '../series/range';
@@ -121,9 +127,9 @@ function seriesOf(op: unknown): SeriesOperand | undefined {
 }
 
 export function spanText(span: YearSpan): string {
-  return span.numYears <= 1
-    ? String(span.firstYear)
-    : `${span.firstYear}–${span.firstYear + span.numYears - 1}`;
+  const first = statedFirstYear(span);
+  if (first === undefined) return 'no stated year';
+  return span.numYears <= 1 ? String(first) : `${first}–${first + span.numYears - 1}`;
 }
 
 const yearsText = (n: number) => `${n} year${n === 1 ? '' : 's'}`;

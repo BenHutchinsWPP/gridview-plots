@@ -23,7 +23,7 @@ import {
 import { clip, formatNumber, hourLabel } from '../chart-format';
 import {
   figureShot,
-  hasYear,
+  statedYearOf,
   pinnedOf,
   yearsShown,
   type PaneAdapter,
@@ -171,10 +171,10 @@ function bandsOf(
   input: ChartsInput,
 ): { years: (number | undefined)[]; shown: Float32Array; labelled: boolean } {
   const slots = Math.max(1, Math.ceil(values.length / YEAR_SLOT_HOURS));
-  const first = input.spanOf?.(series).firstYear;
+  const first = statedYearOf(input, series);
   const kept: { slot: number; year: number | undefined }[] = [];
   for (let slot = 0; slot < slots; slot++) {
-    const year = hasYear(first) ? first + slot : undefined;
+    const year = first !== undefined ? first + slot : undefined;
     if (year !== undefined && input.years && !input.years.has(year)) continue;
     kept.push({ slot, year });
   }
@@ -186,7 +186,7 @@ function bandsOf(
       band * YEAR_SLOT_HOURS,
     );
   });
-  return { years: kept.map((k) => k.year), shown, labelled: slots > 1 && hasYear(first) };
+  return { years: kept.map((k) => k.year), shown, labelled: slots > 1 && first !== undefined };
 }
 
 export function createHeatmapAdapter(host: PaneHost): PaneAdapter {
@@ -553,7 +553,7 @@ export function createHeatmapAdapter(host: PaneHost): PaneAdapter {
         const painted = geometry?.series;
         if (!frame || !geometry || !painted || painted.dashed) return null;
         const { years, shown, labelled } = geometry;
-        const named = years.filter(hasYear);
+        const named = years.filter((year): year is number => year !== undefined);
         const banded: CaseSeries = {
           ...painted,
           values: shown,

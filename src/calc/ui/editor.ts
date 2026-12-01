@@ -22,6 +22,7 @@ import type { YearSpan } from '../../model/calendar';
 import type { Filters } from '../../model/types';
 import type { CalculationEngine, DraftResult } from '../engine';
 import { parseFormula, printFormula, type ParsedFormula } from '../expr';
+import { confirmDiscard } from '../../ui/confirm-allocation';
 import { filtersKey } from '../../app/browse-scope';
 import { CALC_TAB_ID } from '../ids';
 import type { Calculation, CalculationStore, Operand } from '../model';
@@ -30,6 +31,7 @@ import type { OperandCatalog } from './catalog';
 import {
   addOperand,
   checkView,
+  draftChanged,
   draftDef,
   draftOf,
   newDraft,
@@ -119,6 +121,7 @@ export function openCalculationEditor(
   ) {
     draft = { ...draft, selected: request.focus };
   }
+  const opened = draft;
   let path: PickPath = {};
   let variable: string | undefined;
   /** What the check and the browser were last built from, so typing in the
@@ -856,7 +859,11 @@ export function openCalculationEditor(
   }
   cancel.addEventListener('click', close);
   backdrop.addEventListener('mousedown', (event) => {
-    if (event.target === backdrop) close();
+    if (event.target !== backdrop) return;
+    // The press would otherwise take focus off the confirm it opens.
+    event.preventDefault();
+    if (!draftChanged(opened, draft)) close();
+    else void confirmDiscard().then((discard) => discard && close());
   });
 
   save.addEventListener('click', () => {

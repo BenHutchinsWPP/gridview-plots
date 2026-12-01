@@ -30,6 +30,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import './test_loader.mjs';
 
+const { browseDescriptor } = await import('../src/ui/browse-csv.ts');
+const { guardCell, guardCommentLine, unguardCell } = await import('../src/lookups/parse.ts');
 const {
   CELL_MAX_CHARS,
   HOUR_COLUMNS,
@@ -43,12 +45,12 @@ const {
   hourlyNames,
   hourlyPeakBytes,
   longNote,
+  namesYears,
   percentTextAsRatio,
   wideWithheld,
 } = await import('../src/ui/hourly-csv.ts');
 const { exportHourly } = await import('../src/app/hourly-export.ts');
-const { YEAR_SLOT_HOURS: H } = await import('../src/model/calendar.ts');
-const { NO_YEAR } = await import('../src/app/boxes.ts');
+const { YEAR_SLOT_HOURS: H, YEARLESS } = await import('../src/model/calendar.ts');
 
 let checks = 0;
 function ok(label) {
@@ -175,7 +177,7 @@ function series(subject, values, extra = {}) {
 }
 
 /** The fake host's Case years: `c1` is a leap year unless a test says. */
-const YEARS = { c1: 2024, c2: 2025, c4: 2025, c5: 2036 };
+const YEARS = { c1: 2024, c2: 2025, c4: 2025, c5: 2036, c29: 2029, c30: 2030 };
 /** A Calculation's years by its id, as the root reads them off its result. */
 const CALC_SPANS = {
   'calc-3y': { firstYear: 2035, numYears: 3 },
@@ -225,7 +227,7 @@ async function run(
       },
       spanOfRow: (ref) =>
         ref.kind === 'calculation'
-          ? (CALC_SPANS[ref.entity] ?? { firstYear: NO_YEAR, numYears: 1 })
+          ? (CALC_SPANS[ref.entity] ?? YEARLESS)
           : (SPANS[ref.caseId] ?? { firstYear: YEARS[ref.caseId], numYears: 1 }),
       caseLabel: () => 'a Case no longer loaded',
       caseNames: new Map(),
@@ -653,6 +655,64 @@ function threeYears(level) {
 }
 
 {
+  // 2029 is a year like any other: beside 2030 the file holds two years.
+  // A yearless series beside 2030 still holds one, so its bytes are kept.
+  const one = (firstYear) => ({ span: { firstYear, numYears: 1 } });
+  assert.equal(namesYears([one(2029), one(2030)]), true, '2029 beside 2030');
+  assert.equal(namesYears([{ span: YEARLESS }, one(2030)]), false, 'YEARLESS beside 2030');
+  const real = [
+    series('ALDER', plane(10), { ref: { caseId: 'c29' }, facets: { caseLabel: 'Case 29' } }),
+    series('BIRCH', plane(20), { ref: { caseId: 'c30' }, facets: { caseLabel: 'Case 30' } }),
+  ];
+  const wide = await run('wide', real);
+  assert.equal(
+    body(wide.text)[0],
+    'Month,Day,HE,HourOfYear,Case 29 · ALDER [MW] 2029,Case 30 · BIRCH [MW] 2030',
+  );
+  assert.ok(
+    header(wide.text).some((line) => /^# Series: Case 29 · ALDER.*\| Years: 2029$/.test(line)),
+    header(wide.text).join('\n'),
+  );
+  const long = body((await run('long', real)).text);
+  assert.equal(long[0], 'Series,Year,Month,Day,HE,HourOfYear,Value');
+  assert.equal(long[1], 'Case 29 · ALDER [MW],2029,Jan,1,1,0,10');
+  assert.ok(long.includes('Case 30 · BIRCH [MW],2030,Jan,1,1,0,20'));
+  ok('a real 2029 beside 2030 names both years in every column and row');
+
+  const yearless = [
+    calcSeries('calc-yearless', 'Hydro CF', '%', plane(1)),
+    series('BIRCH', plane(20), { ref: { caseId: 'c30' }, facets: { caseLabel: 'Case 30' } }),
+  ];
+  const wideNone = body((await run('wide', yearless)).text);
+  assert.equal(
+    wideNone[0],
+    'Month,Day,HE,HourOfYear,Calculation · % · Hydro CF [%],Case 30 · Generator · Generation (MW) · BIRCH [MW]',
+  );
+  const longNone = await run('long', yearless);
+  assert.equal(body(longNone.text)[0], 'Series,Month,Day,HE,HourOfYear,Value');
+  assert.ok(!header(longNone.text).some((line) => line.includes('2029')), 'no stand-in year');
+  ok('a yearless series beside 2030 names no year, so the file keeps its one-year layout');
+
+  // Beside a three-year Case the file names years, and the yearless series
+  // still prints none: no suffix on its column, a blank Year cell.
+  const beside = [
+    calcSeries('calc-yearless', 'Hydro CF', '%', plane(1)),
+    series('ALDER', threeYears(10), { ref: { caseId: 'c3' }, facets: { caseLabel: 'Case 3' } }),
+  ];
+  const wide3 = body((await run('wide', beside)).text)[0];
+  assert.match(wide3, /Hydro CF \[%\],/, wide3);
+  assert.ok(!wide3.includes('2029'), wide3);
+  assert.ok(wide3.endsWith('[MW] 2037'), wide3);
+  const long3 = body((await run('long', beside)).text);
+  assert.equal(long3[0], 'Series,Year,Month,Day,HE,HourOfYear,Value');
+  const calcRow = long3.find((row) => row.startsWith('Calculation'));
+  assert.match(calcRow, /^Calculation · % · Hydro CF \[%\],,Jan,1,1,0,1$/, calcRow);
+  assert.ok(!long3.some((row) => row.split(',')[1] === '2029'), 'no stand-in year');
+  ok('a yearless series beside a multi-year Case prints no year in its column or Year cell');
+  ok('a yearless series beside 2030 names no year, so the file keeps its one-year layout');
+}
+
+{
   // Wide's column limit counts a series' years, once they are known.
   const many = Array.from({ length: Math.ceil(WIDE_MAX_COLUMNS / 3) + 1 }, () =>
     series('X', threeYears(1), { ref: { caseId: 'c3' } }),
@@ -684,6 +744,25 @@ function calcSeries(id, name, unit, values, extra = {}) {
       ...extra,
     },
   };
+}
+
+{
+  // A unitless Calculation has no variable: the key and the descriptor say so.
+  const unitless = await run('wide', [calcSeries('calc-u', 'Ratio', '', threeYears(1))], {
+    descriptor: browseDescriptor(
+      {
+        id: 'calc',
+        columns: [],
+        rows: [{ caseId: '', variable: '' }],
+      },
+      { sort: null, filters: new Map() },
+      { hourFilter: 'all hours', variable: '', caseLabel: () => '' },
+    ),
+  });
+  assert.ok(unitless.text.includes('Variable: none'), header(unitless.text).join('\n'));
+  assert.ok(unitless.text.includes('# Variable: (none)'), header(unitless.text).join('\n'));
+  assert.ok(!/Variable: (\||\r?\n|$)/m.test(unitless.text), 'no empty Variable');
+  ok('a unitless Calculation writes Variable: none in the key and (none) in the descriptor');
 }
 
 {
@@ -754,7 +833,7 @@ function calcSeries(id, name, unit, values, extra = {}) {
     const parts = await exportHourly(
       {
         resolve: () => null,
-        spanOfRow: () => ({ firstYear: NO_YEAR, numYears: 1 }),
+        spanOfRow: () => YEARLESS,
         caseLabel: () => 'a Case no longer loaded',
         caseNames: new Map(),
         progress: () => {},
@@ -770,6 +849,100 @@ function calcSeries(id, name, unit, values, extra = {}) {
     assert.ok(!text.includes('its table is no longer loaded'), layout);
   }
   ok('a Calculation that resolves to nothing names no Case that is no longer loaded');
+}
+
+// ------------------------------------------- the formula guard in downloads
+
+{
+  // A text cell a spreadsheet would run is prefixed once; a number never is.
+  for (const text of ['=A', '+A', '-A', '@A', '\tA', '\rA', "'=A", "''-A"])
+    assert.equal(guardCell(text), `'${text}`, text);
+  for (const text of ['-5', '+5', '5', '-.5', '1e-7', '-1.5E+3', 'A', "'A", '', 'A=B', ' =A'])
+    assert.equal(guardCell(text), text, text);
+  const alphabet = ["'", '=', '+', '-', '@', '\t', '\r', 'a', '5', '.', 'e', ',', '"', ' '];
+  let seed = 99;
+  const next = (n) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff), seed % n);
+  for (let i = 0; i < 4000; i++) {
+    const x = Array.from({ length: next(7) }, () => alphabet[next(alphabet.length)]).join('');
+    assert.equal(unguardCell(guardCell(x)), x, JSON.stringify(x));
+  }
+  assert.equal(csvField(guardCell('=a,b')), '"\'=a,b"');
+  ok(
+    'guardCell prefixes a text trigger once, never a number, and unguardCell inverts it for every x',
+  );
+
+  const resolved = [
+    series('=ALDER', plane(10)),
+    series('-BIRCH, X', plane(20)),
+    series('CEDAR', null, { refusal: 'No hours for this unit.' }),
+    series('@DELTA', null, { refusal: 'No hours for this unit.' }),
+  ];
+  const wide = await run('wide', resolved);
+  const long = await run('long', resolved);
+  const wideHead = body(wide.text)[0].split(',');
+  assert.equal(wideHead[4], "'=ALDER [MW]");
+  assert.equal(
+    body(wide.text)[0],
+    "Month,Day,HE,HourOfYear,'=ALDER [MW],\"'-BIRCH, X [MW]\",CEDAR [MW],'@DELTA [MW]",
+  );
+  const longRowsText = body(long.text);
+  assert.ok(longRowsText[1].startsWith("'=ALDER [MW],Jan,1,1,0,"), longRowsText[1]);
+  assert.ok(longRowsText.some((row) => row.startsWith('"\'-BIRCH, X [MW]",Jan,')));
+  // Key lines and Refused name the guarded form, one to one with the header.
+  for (const { text } of [wide, long]) {
+    const keys = header(text)
+      .filter((line) => line.startsWith('# Series: '))
+      .map((line) => line.slice('# Series: '.length, line.indexOf(' | Kind: ')));
+    assert.deepEqual(keys, ["'=ALDER [MW]", "'-BIRCH, X [MW]", 'CEDAR [MW]', "'@DELTA [MW]"]);
+    const refused = header(text).find((line) => line.startsWith('# Refused: '));
+    assert.ok(refused.includes("blank: CEDAR [MW]; '@DELTA [MW])"), refused);
+  }
+  assert.ok(long.asked >= 3 * bytesOf(long.text), 'the long bound measures the guarded field');
+  assert.ok(wide.asked >= 3 * bytesOf(wide.text));
+  ok('hourly files guard a series name in the header, the Series cell and the key lines');
+}
+
+// A `#` line is written unquoted, so a spreadsheet splits it at commas: no cell
+// after the first may start with a trigger, and a segment that starts with a
+// space (already text to a spreadsheet) keeps its bytes.
+{
+  assert.equal(guardCommentLine('# Cases: A, B'), '# Cases: A, B');
+  assert.equal(guardCommentLine('# Cases: A, =B'), '# Cases: A, =B');
+  assert.equal(guardCommentLine('# Cases: A,=B,-C,@D,+E,5,-5'), "# Cases: A,'=B,'-C,'@D,'+E,5,-5");
+  assert.equal(
+    guardCommentLine('=not a segment after the first'),
+    '=not a segment after the first',
+  );
+  const subject = 'SAMPLE_A,=HYPERLINK("x")';
+  const entries = [
+    series(subject, plane(1), { facets: { caseLabel: 'Case,=1+1' } }),
+    series('SAMPLE_B', null, { refusal: 'No hours,=x', facets: { caseLabel: 'Case,=1+1' } }),
+  ];
+  for (const layout of ['wide', 'long']) {
+    const { text } = await run(layout, entries, {
+      descriptor: ['# Cases: Case,=1+1', '# Hours: Jan'],
+      notes: ['note,@SUM(A1)'],
+    });
+    const commentLines = text.split('\n').filter((line) => line.startsWith('#'));
+    assert.ok(commentLines.length >= 6);
+    for (const line of commentLines)
+      for (const cell of line.split(',').slice(1))
+        assert.ok(!/^'*[=+\-@\t\r]/.test(cell) || cell.startsWith("'"), `${layout}: ${line}`);
+    for (const line of commentLines)
+      for (const cell of line.split(',').slice(1)) assert.ok(!/^[=+\-@]/.test(cell), line);
+    assert.ok(text.includes("# Cases: Case,'=1+1\n"), text);
+    assert.ok(text.includes("# Notes: note,'@SUM(A1)\n"), text);
+    assert.ok(text.includes(",'=1+1 | Subject:"), text);
+  }
+  ok('every # line guards each comma-separated segment that starts with a trigger');
+
+  const withSpan = (entry) => ({ ...entry, span: { firstYear: 2024, numYears: 1 } });
+  // The size bound counts the guard's byte: a guarded name is one byte wider
+  // per long row than the same-length name with no trigger.
+  const guarded = hourlyFileBound('long', 0, ['=A'], [withSpan(series('=A', plane(1)))]);
+  const plain = hourlyFileBound('long', 0, ['xA'], [withSpan(series('xA', plane(1)))]);
+  assert.equal(guarded - plain, H, 'the long bound counts the guard byte on every row');
+  ok('the hourly size bound counts the guard byte');
 }
 
 console.log(`\n${checks} checks passed.`);

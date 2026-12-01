@@ -105,7 +105,7 @@ function coveredYears(lines: readonly FactLine[]): string | null {
   let last = -Infinity;
   for (const line of lines) {
     const years = line.facets?.years;
-    if (!years) continue;
+    if (!years || years.yearless) continue;
     first = Math.min(first, years.firstYear);
     last = Math.max(last, years.firstYear + years.numYears - 1);
   }

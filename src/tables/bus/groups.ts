@@ -20,7 +20,7 @@ import { directionOf, directionSpellings, signCell } from '../../lookups/directi
 import type { Direction } from '../../lookups/direction';
 import { cellValue } from '../../lookups/merge';
 import { reverseMemberships } from '../../lookups/memberships';
-import { csvField, splitCsvLine } from '../../lookups/parse';
+import { csvField, guardCell, splitCsvLine, unguardCell } from '../../lookups/parse';
 import { BUS_LIST } from '../../lookups/schema';
 import type { LookupTable } from '../../lookups/types';
 
@@ -62,7 +62,8 @@ export interface BusEditorShape {
   /** A member row. Its Name cell, when the shape has one, is blank: the id
    * is the key and a name would only need quoting. */
   row(id: string, group: string, direction?: Direction): string[];
-  /** A kept name row: blank id, the name through `csvField`. */
+  /** A kept name row: blank id, the name and group guarded, then the name
+   * through `csvField` (guard before quote). */
   keptRow(name: string, group: string, direction?: Direction): string[];
 }
 
@@ -94,7 +95,7 @@ export function busEditorShape(
     keptRow: (name, group, direction) => {
       if (!withNames)
         throw new Error('A kept bus name cannot be written to a file with no Name column.');
-      return ['', csvField(name), group, ...tail(direction)];
+      return ['', csvField(guardCell(name)), guardCell(group), ...tail(direction)];
     },
   };
 }
@@ -447,7 +448,8 @@ export function planBusGroups(
   let reversedCount = 0;
 
   for (let i = 1; i < lines.length; i++) {
-    const cells = splitCsvLine(lines[i]);
+    // One guard a writer added to a text cell comes off here, on file paths only.
+    const cells = splitCsvLine(lines[i]).map(unguardCell);
     const group = (cells[groupAt] ?? '').trim();
     if (group === '') {
       countRefusal(refusals, 'A row has a blank group cell, so it names no group.');

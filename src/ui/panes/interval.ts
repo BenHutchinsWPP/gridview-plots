@@ -13,9 +13,8 @@
 // share. A clicked period stays picked while it is still drawn.
 
 import type { CaseSeries, PaneInterval } from '../charts';
-import { DAY_NAMES, MONTH_NAMES, YEAR_SLOT_HOURS } from '../../model/calendar';
+import { DAY_NAMES, MONTH_NAMES, STAND_IN_YEAR, YEAR_SLOT_HOURS } from '../../model/calendar';
 import { weekdaysOver } from '../../model/date-range';
-import { NO_YEAR } from '../../app/boxes';
 import {
   axisHours,
   axisLabel,
@@ -30,7 +29,7 @@ import { viridisColor } from './heatmap';
 import { monthColor } from './xy-colour';
 import {
   figureShot,
-  hasYear,
+  statedYearOf,
   keptRealHours,
   pinnedOf,
   yearsKept,
@@ -207,13 +206,12 @@ export function createIntervalAdapter(host: PaneHost): PaneAdapter {
     tip.style.display = 'none';
   }
 
-  function draw(series: CaseSeries, options: IntervalOptions, first: number | undefined): void {
+  function draw(series: CaseSeries, options: IntervalOptions, firstYear: number | undefined): void {
     const previous = current;
     const values = series.values ?? [];
     const slots = Math.max(1, Math.ceil(values.length / YEAR_SLOT_HOURS));
-    const firstYear = hasYear(first) ? first : undefined;
     // With no year, weekdays are the box plot's.
-    const weekdays = weekdaysOver(firstYear ?? NO_YEAR, slots);
+    const weekdays = weekdaysOver(firstYear ?? STAND_IN_YEAR, slots);
     const weekday = (day: number): number => weekdays[day];
     const periods = cutPeriods(values, options.length, weekday, firstYear);
     const span = axisHours(options.length);
@@ -555,7 +553,7 @@ export function createIntervalAdapter(host: PaneHost): PaneAdapter {
           mean: intervalMean.checked,
           band: intervalBand.checked,
         },
-        input.spanOf?.(s).firstYear,
+        statedYearOf(input, s),
       );
       if (zeroText) host.banner('note', zeroText);
     },

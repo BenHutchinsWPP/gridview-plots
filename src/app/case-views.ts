@@ -20,9 +20,8 @@ import {
   type CaseStore,
   type TableRow,
 } from '../model/case-model';
-import { spanOfTable, type YearSpan } from '../model/calendar';
+import { spanOfTable, YEARLESS, type YearSpan } from '../model/calendar';
 import type { SlotSpan } from './batch';
-import { NO_YEAR } from './boxes';
 
 /** One loaded Area table together with the Case that owns it. */
 export interface AreaCase {
@@ -90,7 +89,7 @@ export function createCaseViews(store: CaseStore) {
   /** A Case's years, for the box-plot partition and every hour count. */
   function spanOfCase(caseId: string): YearSpan {
     const owner = ownerOf(caseId);
-    return (owner && statedSpan(owner)) ?? { firstYear: NO_YEAR, numYears: 1 };
+    return (owner && statedSpan(owner)) ?? YEARLESS;
   }
 
   /** Every year of the loaded Cases' spans, distinct and ascending: only years

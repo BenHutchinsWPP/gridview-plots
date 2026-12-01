@@ -17,7 +17,7 @@ const { createLimitsStore } = await import('../src/limits/store.ts');
 const { limitLinesFor, rangeLimitsOf, summedLimitLines, LIMIT_UNIT } =
   await import('../src/limits/draw.ts');
 const { serializeLimits, deserializeLimits } = await import('../src/limits/envelope.ts');
-const { YEAR_SLOT_HOURS } = await import('../src/model/calendar.ts');
+const { YEAR_SLOT_HOURS, YEARLESS } = await import('../src/model/calendar.ts');
 const { summedLimits } = await import('../src/tables/interface/limits.ts');
 const { CaseStore, caseForName } = await import('../src/model/case-model.ts');
 const { createLimitLines } = await import('../src/app/limit-lines.ts');
@@ -446,6 +446,25 @@ check("a drawn limit names its Case's first year, where a time axis places it", 
   ]);
   assert.equal(line.firstYear, 2036);
   assert.equal(line.values.length, 3 * YEAR_SLOT_HOURS);
+});
+
+check('a yearless Case places its limit on no year', () => {
+  store.setSharedLimits(table('shared.csv', 'PATH_A', { max: 100 }));
+  const { limitLines } = createLimitLines({
+    limits: store,
+    interfaceRows: () => [],
+    spanOfCase: () => YEARLESS,
+  });
+  const [line] = limitLines([
+    {
+      name: 'Run A · PATH_A',
+      color: '#1f77b4',
+      unit: 'MW',
+      values: new Float32Array(YEAR_SLOT_HOURS),
+      spec: { caseId: 'case-1', source: { kind: 'interface' }, subject: { entity: 'PATH_A' } },
+    },
+  ]);
+  assert.equal(line.firstYear, undefined);
 });
 
 console.log(`\n${passed} checks passed`);

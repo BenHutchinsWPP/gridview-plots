@@ -7,7 +7,7 @@
 
 import { limitLinesFor, rangeLimitsOf, summedLimitLines } from '../limits/draw';
 import type { LimitsStore } from '../limits/store';
-import type { YearSpan } from '../model/calendar';
+import { statedFirstYear, type YearSpan } from '../model/calendar';
 import type { TableRow } from '../model/case-model';
 import type { RangeLimits } from '../series/range';
 import { boundaryCoefficients, INTERFACE_GROUP_BY } from '../tables/interface/groups';
@@ -40,8 +40,12 @@ export function createLimitLines(source: LimitSource) {
     const spec = entry.spec;
     if (spec === undefined || spec.source.kind !== 'interface') return [];
     const { caseId } = spec;
-    const { firstYear, numYears } = source.spanOfCase(caseId);
-    const placed = (lines: DrawnLimit[]) => lines.map((line) => ({ ...line, firstYear }));
+    const span = source.spanOfCase(caseId);
+    const { firstYear, numYears } = span;
+    // Placed by the year the Case states, as its line is: a yearless Case's
+    // stand-in would place it off the line.
+    const placed = (lines: DrawnLimit[]) =>
+      lines.map((line) => ({ ...line, firstYear: statedFirstYear(span) }));
     if (!('entity' in spec.subject)) {
       if (spec.subject.groupBy !== INTERFACE_GROUP_BY) return [];
       const row = source

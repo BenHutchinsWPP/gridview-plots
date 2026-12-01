@@ -606,4 +606,38 @@ const SIGN_MAPPING = { ...ID_MAPPING, directionColumn: 'Sign' };
   ok('a row with a blank id and a blank Name is refused and counted');
 }
 
+// -- Bus: the guard on a file
+
+{
+  const { guardCell } = await import('../src/lookups/parse.ts');
+  const shape = busEditorShape([{ group: '=Peak', name: '=a,b', reason: 'r' }], false);
+  // One owner per cell: the shape guards its own text, then quotes it.
+  assert.deepEqual(shape.keptRow('=a,b', '=Peak'), ['', '"\'=a,b"', "'=Peak"]);
+  assert.deepEqual(shape.row('101', 'G'), ['101', '', 'G'], "a member row is the handler's");
+  const text = "BusID,Name,Grouping\n101,,'=Peak\n,\"'=a,b\",'=Peak\n";
+  const plan = planBusGroups(text, EDITOR_MAPPING, INDEX);
+  assert.deepEqual([...plan.members.keys()], ['=Peak']);
+  assert.deepEqual(plan.members.get('=Peak'), [101]);
+  assert.deepEqual(
+    plan.kept.map(({ group, name }) => [group, name]),
+    [['=Peak', '=a,b']],
+  );
+  // A real name that starts with a quote survives: written with one more.
+  assert.equal(guardCell("'=x"), "''=x");
+  const quoted = planBusGroups(
+    'BusID,Name,Grouping\n4101,,G\n,"\'\'=x",G\n',
+    EDITOR_MAPPING,
+    INDEX,
+  );
+  assert.equal(quoted.kept[0].name, "'=x");
+  // A name with no guard reads as written.
+  assert.equal(
+    planBusGroups('BusID,Name,Grouping\n4101,,G\n,PLAIN,G\n', EDITOR_MAPPING, INDEX).kept[0].name,
+    'PLAIN',
+  );
+  ok(
+    'a kept name =a,b is written guarded then quoted and reads back =a,b; one guard comes off a file',
+  );
+}
+
 console.log(`\n${checks} checks passed.`);
