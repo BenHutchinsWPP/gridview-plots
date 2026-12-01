@@ -18,6 +18,8 @@
 // nothing here reports a summed membership.
 
 import { splitCsvLine } from '../../lookups/parse';
+import { directionOf, directionSpellings, signCell } from '../../lookups/direction';
+import type { Direction } from '../../lookups/direction';
 import { reverseMemberships } from '../../lookups/memberships';
 import type { LookupTable } from '../../lookups/types';
 import {
@@ -53,13 +55,25 @@ export interface UnitIdentifiers {
   unit: string;
 }
 
-/** The editor's "Save CSV…" header and rows, from one call so they agree. */
+/** The header of the column that carries a member's factor in a file the
+ * editor writes. Never `Direction`: that header is Interface's, and a file
+ * that matched two editors would open the mapping pane on the wrong kind. */
+export const SIGN_COLUMN = 'Sign';
+
+/** The editor's "Save CSV…" header and rows, from one call so they agree. A
+ * signed shape appends the `Sign` cell to every row; an unsigned one ignores
+ * the direction it is handed. */
 export interface EditorCsvShape {
   columns: string[];
-  row(name: string, identifiers: UnitIdentifiers | undefined, group: string): string[];
+  row(
+    name: string,
+    identifiers: UnitIdentifiers | undefined,
+    group: string,
+    direction?: Direction,
+  ): string[];
   /** A kept (bus, unit) row with no name. Only asked for in the shape that
    * carries the pair; the other shape refuses instead. */
-  keptRow(busId: string, unitId: string, group: string): string[];
+  keptRow(busId: string, unitId: string, group: string, direction?: Direction): string[];
 }
 
 /**
@@ -68,12 +82,21 @@ export interface EditorCsvShape {
  * study that spells names differently. Without one it is `Name,Grouping`:
  * blank id columns would promise an identity the session cannot supply.
  */
-export function editorCsvShape(withIdentifiers: boolean): EditorCsvShape {
+export function editorCsvShape(withIdentifiers: boolean, signed = false): EditorCsvShape {
   const nameColumn = EDITOR_MAPPING.key.by === 'name' ? EDITOR_MAPPING.key.nameColumn : '';
+  const tail = (direction: Direction | undefined): string[] => {
+    if (signed) return [signCell(direction ?? 'forward')];
+    if (direction === 'reversed') {
+      // A plain file would reload that member as added.
+      throw new Error('A subtracted member cannot be written to a file with no Sign column.');
+    }
+    return [];
+  };
+  const tailColumn = signed ? [SIGN_COLUMN] : [];
   if (!withIdentifiers) {
     return {
-      columns: [nameColumn, EDITOR_MAPPING.groupColumn],
-      row: (name, _identifiers, group) => [name, group],
+      columns: [nameColumn, EDITOR_MAPPING.groupColumn, ...tailColumn],
+      row: (name, _identifiers, group, direction) => [name, group, ...tail(direction)],
       keptRow: () => {
         throw new Error(
           'A kept bus number and unit ID cannot be written to a file with no columns for them.',
@@ -82,21 +105,25 @@ export function editorCsvShape(withIdentifiers: boolean): EditorCsvShape {
     };
   }
   return {
-    columns: [nameColumn, BUS_ID_COLUMN, UNIT_ID_COLUMN, EDITOR_MAPPING.groupColumn],
-    row: (name, identifiers, group) => [
+    columns: [nameColumn, BUS_ID_COLUMN, UNIT_ID_COLUMN, EDITOR_MAPPING.groupColumn, ...tailColumn],
+    row: (name, identifiers, group, direction) => [
       name,
       identifiers?.bus ?? '',
       identifiers?.unit ?? '',
       group,
+      ...tail(direction),
     ],
-    keptRow: (busId, unitId, group) => ['', busId, unitId, group],
+    keptRow: (busId, unitId, group, direction) => ['', busId, unitId, group, ...tail(direction)],
   };
 }
 
-/** Both headers `editorCsvShape` may write, for the drop classifier. */
+/** Every header `editorCsvShape` may write, for the drop classifier. Append
+ * only: the editor reads `[0]` as its plain header. */
 export const EDITOR_CSV_HEADERS: readonly (readonly string[])[] = [
   editorCsvShape(false).columns,
   editorCsvShape(true).columns,
+  editorCsvShape(false, true).columns,
+  editorCsvShape(true, true).columns,
 ];
 
 /** Which columns name a unit, one form per resolver input. Cells stay the
@@ -112,6 +139,9 @@ export type MembershipColumns =
 export interface GeneratorGroupMapping {
   key: MembershipColumns;
   groupColumn: string;
+  /** The column whose cells say added or subtracted. Absent: every member is
+   * added. */
+  directionColumn?: string;
 }
 
 /** A (bus, unit) row that resolved to no name, kept with its cells so the
@@ -121,6 +151,8 @@ export interface UnresolvedPairRow {
   busId: string;
   unitId: string;
   reason: string;
+  /** Present only when the row subtracts. */
+  direction?: 'reversed';
 }
 
 // ------------------------------------------------------------- the map
@@ -131,6 +163,8 @@ export interface UnresolvedPairRow {
 let groupToUnits = new Map<string, string[]>();
 /** Rows kept beside the map, in file order. */
 let unresolvedPairRows: readonly UnresolvedPairRow[] = [];
+/** group -> the member names that subtract. A name absent here is added. */
+let groupToReversed = new Map<string, Set<string>>();
 let chosenMapping: GeneratorGroupMapping | undefined;
 
 export function hasGeneratorGroups(): boolean {
@@ -143,6 +177,26 @@ export function generatorGroupNames(): string[] {
 
 export function unitsInGroup(group: string): string[] {
   return (groupToUnits.get(group.trim()) ?? []).slice();
+}
+
+/**
+ * The group's members with their factors. With `frozen` (a pin's member
+ * list) exactly those keys, each with the map's factor: a frozen set freezes
+ * membership, never the sign, and a key the map no longer holds counts +1.
+ */
+export function coefficientsOfGroup(
+  group: string,
+  frozen?: readonly string[],
+): Map<string, 1 | -1> {
+  const name = group.trim();
+  const subtracted = groupToReversed.get(name);
+  const keys = frozen ?? groupToUnits.get(name) ?? [];
+  const held = new Set(groupToUnits.get(name) ?? []);
+  const out = new Map<string, 1 | -1>();
+  for (const key of keys) {
+    out.set(key, held.has(key) && subtracted?.has(key) ? -1 : 1);
+  }
+  return out;
 }
 
 export function unresolvedMembershipRows(): readonly UnresolvedPairRow[] {
@@ -200,6 +254,11 @@ export interface RefusalCount {
 export interface GeneratorGroupsPlan {
   /** group -> member name keys, insertion order. */
   members: Map<string, string[]>;
+  /** group -> the members of `members` that subtract. */
+  reversed: Map<string, Set<string>>;
+  /** Members that subtract (each pair once) plus kept rows that subtract (each
+   * row once, as kept rows are never merged). */
+  reversedCount: number;
   /** (bus, unit) rows kept beside the map, in file order. */
   kept: UnresolvedPairRow[];
   /** Distinct (unit, group) pairs: never a unit count. */
@@ -222,6 +281,28 @@ function addMember(map: Map<string, string[]>, name: string, group: string): voi
   const members = map.get(group);
   if (!members) map.set(group, [name]);
   else if (!members.includes(name)) members.push(name);
+}
+
+/**
+ * Record a member's direction, FIRST row wins. Returns false when the pair is
+ * already held with the other direction, so the caller counts the later row
+ * as refused: two rows disagreeing is a file that is wrong, never a tie
+ * broken by order.
+ */
+function noteDirection(
+  held: Map<string, Map<string, Direction>>,
+  group: string,
+  name: string,
+  direction: Direction,
+): boolean {
+  let inGroup = held.get(group);
+  if (!inGroup) held.set(group, (inGroup = new Map()));
+  const earlier = inGroup.get(name);
+  if (earlier === undefined) {
+    inGroup.set(name, direction);
+    return true;
+  }
+  return earlier === direction;
 }
 
 function unitNamesOf(index: GeneratorKeyIndex | undefined): string[] | undefined {
@@ -279,6 +360,8 @@ export function planGeneratorGroups(
   };
 
   const groupAt = columnOf(mapping.groupColumn);
+  const directionAt =
+    mapping.directionColumn === undefined ? -1 : columnOf(mapping.directionColumn);
   const keyAt =
     mapping.key.by === 'name'
       ? { by: 'name' as const, at: columnOf(mapping.key.nameColumn) }
@@ -291,13 +374,39 @@ export function planGeneratorGroups(
   const members = new Map<string, string[]>();
   const kept: UnresolvedPairRow[] = [];
   const refusals: RefusalCount[] = [];
+  const directions = new Map<string, Map<string, Direction>>();
   let unresolved = 0;
+  let reversedCount = 0;
+  const takeDirection = (group: string, name: string, direction: Direction): boolean => {
+    const first = !directions.get(group)?.has(name);
+    if (!noteDirection(directions, group, name, direction)) {
+      countRefusal(
+        refusals,
+        `A row gives "${name}" both signs in group "${group}"; the first row is kept and ` +
+          'the later one is refused.',
+      );
+      return false;
+    }
+    if (first && direction === 'reversed') reversedCount++;
+    return true;
+  };
 
   for (let i = 1; i < lines.length; i++) {
     const cells = splitCsvLine(lines[i]);
     const group = (cells[groupAt] ?? '').trim();
     if (group === '') {
       countRefusal(refusals, 'A row has a blank group cell, so it names no group.');
+      continue;
+    }
+    const cell = directionAt < 0 ? '' : (cells[directionAt] ?? '');
+    const direction = directionOf(cell);
+    if (direction === undefined) {
+      const spellings = directionSpellings();
+      countRefusal(
+        refusals,
+        `"${cell.trim()}" is not a direction. Write ${spellings.forward.slice(0, 3).join(', ')} ` +
+          `or ${spellings.reversed.slice(0, 3).join(', ')}; a blank cell is added.`,
+      );
       continue;
     }
     const key: MembershipKey =
@@ -313,12 +422,25 @@ export function planGeneratorGroups(
       unresolved++;
       if (key.by === 'name') {
         // Kept in the map; flagging it is a question about the current list.
-        addMember(members, key.name.trim(), group);
+        const name = key.name.trim();
+        if (!takeDirection(group, name, direction)) continue;
+        addMember(members, name, group);
       } else {
-        kept.push({ group, busId: key.busId, unitId: key.unitId, reason: resolution.reason });
+        const row: UnresolvedPairRow = {
+          group,
+          busId: key.busId,
+          unitId: key.unitId,
+          reason: resolution.reason,
+        };
+        if (direction === 'reversed') {
+          row.direction = 'reversed';
+          reversedCount++;
+        }
+        kept.push(row);
       }
       continue;
     }
+    if (!takeDirection(group, resolution.name, direction)) continue;
     addMember(members, resolution.name, group);
   }
 
@@ -333,7 +455,13 @@ export function planGeneratorGroups(
   let memberships = 0;
   for (const names of members.values()) memberships += names.length;
 
-  return { members, kept, memberships, unresolved, refusals };
+  const reversed = new Map<string, Set<string>>();
+  for (const [group, names] of members) {
+    const subtracted = names.filter((name) => directions.get(group)?.get(name) === 'reversed');
+    if (subtracted.length > 0) reversed.set(group, new Set(subtracted));
+  }
+
+  return { members, reversed, reversedCount, kept, memberships, unresolved, refusals };
 }
 
 /** What a successful load says, beside the plan it committed. */
@@ -353,9 +481,24 @@ export function loadGeneratorGroups(
 ): GeneratorGroupsLoad {
   const plan = planGeneratorGroups(csv, mapping, index);
   groupToUnits = plan.members;
+  groupToReversed = plan.reversed;
   unresolvedPairRows = plan.kept;
   chosenMapping = mapping;
   return { ...plan, summary: summarizeGeneratorGroups(unitNamesOf(index)) };
+}
+
+/** The subtracting pairs that name a member of the map, copied. */
+function heldReversed(
+  members: ReadonlyMap<string, readonly string[]>,
+  reversed: ReadonlyMap<string, ReadonlySet<string>>,
+): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const [group, names] of reversed) {
+    const held = new Set(members.get(group) ?? []);
+    const kept = [...names].filter((name) => held.has(name));
+    if (kept.length > 0) out.set(group, new Set(kept));
+  }
+  return out;
 }
 
 /**
@@ -365,11 +508,13 @@ export function loadGeneratorGroups(
 export function setGeneratorMembership(
   members: ReadonlyMap<string, readonly string[]>,
   unresolved: readonly UnresolvedPairRow[] = [],
+  reversed: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): void {
   if (members.size === 0) {
     throw new Error('That leaves no groups — the mapping was left unchanged.');
   }
   groupToUnits = new Map([...members].map(([group, names]) => [group, [...names]]));
+  groupToReversed = heldReversed(groupToUnits, reversed);
   unresolvedPairRows = unresolved.map((row) => ({ ...row }));
   if (chosenMapping === undefined) chosenMapping = EDITOR_MAPPING;
 }
@@ -381,6 +526,8 @@ export interface SavedGeneratorGroups {
   mapping: GeneratorGroupMapping;
   /** group -> member names, as pair arrays so order survives JSON. */
   members: [string, string[]][];
+  /** group -> the members that subtract. Written only when some do. */
+  reversed?: [string, string[]][];
   unresolved: UnresolvedPairRow[];
 }
 
@@ -390,9 +537,15 @@ export function exportGeneratorGroups(): SavedGeneratorGroups | null {
     // Load and adopt both record a mapping, so this is a wiring bug.
     throw new Error('Generator groups are loaded with no column mapping recorded for them.');
   }
+  const reversed: [string, string[]][] = [];
+  for (const [group, names] of groupToUnits) {
+    const subtracted = names.filter((name) => groupToReversed.get(group)?.has(name));
+    if (subtracted.length > 0) reversed.push([group, subtracted]);
+  }
   return {
     mapping: chosenMapping,
     members: Array.from(groupToUnits, ([group, names]) => [group, names.slice()]),
+    ...(reversed.length > 0 ? { reversed } : {}),
     unresolved: unresolvedPairRows.map((row) => ({ ...row })),
   };
 }
@@ -422,10 +575,15 @@ export function readSavedGeneratorGroups(raw: unknown): SavedGeneratorGroups {
   const keyRecord = rawKey as Record<string, unknown>;
   const by = readString(keyRecord.by, 'key form');
   let mapping: GeneratorGroupMapping;
+  const directionColumn =
+    mappingRecord.directionColumn === undefined
+      ? {}
+      : { directionColumn: readString(mappingRecord.directionColumn, 'direction column') };
   if (by === 'name') {
     mapping = {
       key: { by: 'name', nameColumn: readString(keyRecord.nameColumn, 'name column') },
       groupColumn: readString(mappingRecord.groupColumn, 'group column'),
+      ...directionColumn,
     };
   } else if (by === 'bus-unit') {
     mapping = {
@@ -435,6 +593,7 @@ export function readSavedGeneratorGroups(raw: unknown): SavedGeneratorGroups {
         unitColumn: readString(keyRecord.unitColumn, 'unit column'),
       },
       groupColumn: readString(mappingRecord.groupColumn, 'group column'),
+      ...directionColumn,
     };
   } else {
     throw new Error(`the saved key form "${by}" is neither "name" nor "bus-unit".`);
@@ -453,6 +612,32 @@ export function readSavedGeneratorGroups(raw: unknown): SavedGeneratorGroups {
     ];
   });
 
+  let reversed: [string, string[]][] | undefined;
+  if (record.reversed !== undefined) {
+    if (!Array.isArray(record.reversed)) {
+      throw new Error('the saved reversed member list is not a list.');
+    }
+    const listed = new Set<string>();
+    reversed = record.reversed.map((entry) => {
+      if (!Array.isArray(entry) || entry.length !== 2 || !Array.isArray(entry[1])) {
+        throw new Error('a saved reversed entry is not a group with its member list.');
+      }
+      const group = readString(entry[0], 'reversed group name');
+      if (listed.has(group)) {
+        throw new Error(`the saved reversed group "${group}" is listed twice.`);
+      }
+      listed.add(group);
+      const held = new Set(members.find(([name]) => name === group)?.[1] ?? []);
+      const names = entry[1].map((name) => readString(name, 'reversed member name'));
+      for (const name of names) {
+        if (!held.has(name)) {
+          throw new Error(`the saved reversed member "${name}" is not in group "${group}".`);
+        }
+      }
+      return [group, names];
+    });
+  }
+
   if (!Array.isArray(record.unresolved)) {
     throw new Error('the saved kept-unresolved row list is not a list.');
   }
@@ -461,21 +646,30 @@ export function readSavedGeneratorGroups(raw: unknown): SavedGeneratorGroups {
       throw new Error('a saved kept-unresolved row is not an object.');
     }
     const fields = row as Record<string, unknown>;
-    return {
+    if (fields.direction !== undefined && fields.direction !== 'reversed') {
+      throw new Error('a saved kept-unresolved row has a direction other than "reversed".');
+    }
+    const result: UnresolvedPairRow = {
       group: readString(fields.group, 'kept row group'),
       busId: readString(fields.busId, 'kept row bus number cell'),
       unitId: readString(fields.unitId, 'kept row unit id cell'),
       reason: readString(fields.reason, 'kept row reason'),
     };
+    if (fields.direction === 'reversed') result.direction = 'reversed';
+    return result;
   });
 
-  return { mapping, members, unresolved };
+  return { mapping, members, ...(reversed ? { reversed } : {}), unresolved };
 }
 
 /** Restore the map from a bundle, replacing (not merging) the session's. */
 export function adoptGeneratorGroups(raw: unknown): void {
   const saved = readSavedGeneratorGroups(raw);
   groupToUnits = new Map(saved.members.map(([group, names]) => [group, names.slice()]));
+  groupToReversed = heldReversed(
+    groupToUnits,
+    new Map((saved.reversed ?? []).map(([group, names]) => [group, new Set(names)])),
+  );
   unresolvedPairRows = saved.unresolved.map((row) => ({ ...row }));
   chosenMapping = saved.mapping;
 }
@@ -483,6 +677,7 @@ export function adoptGeneratorGroups(raw: unknown): void {
 /** Tests only: nothing in the app clears this session state. */
 export function clearGeneratorGroups(): void {
   groupToUnits = new Map();
+  groupToReversed = new Map();
   unresolvedPairRows = [];
   chosenMapping = undefined;
 }

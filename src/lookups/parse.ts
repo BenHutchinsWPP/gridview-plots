@@ -1,8 +1,9 @@
 // src/lookups/parse.ts
 //
 // Reading a BusList or GeneratorList CSV into rows, and rows into a
-// LookupTable. No wasm: these lists are a few MB (hourly exports are hundreds),
-// so a plain JS parse at drop time is enough. It does need a real CSV reader:
+// LookupTable; also `csvField`, the cell writer that pairs with the reader.
+// No wasm: these lists are a few MB (hourly exports are hundreds), so a plain
+// JS parse at drop time is enough. It does need a real CSV reader:
 // GeneratorList's `Long Name` is quoted and contains commas.
 //
 // Every table is built through `buildLookup`, merges included, so enum
@@ -50,6 +51,13 @@ export function splitCsvLine(line: string): string[] {
   }
   cells.push(cell);
   return cells;
+}
+
+/** One CSV field, quoted when it carries a delimiter. `;` counts: it is the
+ * list separator Excel splits on in comma-decimal locales, and series labels
+ * carry it. */
+export function csvField(value: string): string {
+  return /[",;\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
 /** A BANNER line: text in the first cell, every other cell empty. The lists

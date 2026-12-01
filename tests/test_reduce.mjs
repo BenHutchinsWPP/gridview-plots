@@ -250,6 +250,26 @@ function makeLookup(rows) {
   assert.equal(out[0], -30, '10 + (-1 x 40)');
   ok('a coefficient of -1 subtracts a member, and presence still gates the cube');
 
+  // `summed` names the keys that carried data, in axis order: the -1 member
+  // included, the presence-0 one (which has a coefficient) not.
+  const summedKeys = [];
+  reduceSignedMembers(
+    cube,
+    HOURS,
+    presence,
+    paths,
+    new Map([
+      ['SYN-OFF-AXIS', 1],
+      ['P02', -1],
+      ['P03', 1],
+      ['P01', 1],
+    ]),
+    new Float32Array(HOURS),
+    summedKeys,
+  );
+  assert.deepEqual(summedKeys, ['P01', 'P02']);
+  ok('reduceSignedMembers collects the present keys that carry a coefficient, in axis order');
+
   // A coefficient of 0 is a member counted zero times, which a caller may
   // mean. It is NOT the same as absent: it counts toward the contribution.
   const zeroed = new Float32Array(HOURS);

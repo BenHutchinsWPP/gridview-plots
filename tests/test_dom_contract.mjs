@@ -748,7 +748,7 @@ assert.ok(
 //
 assert.ok(
   drawer.includes('keptRowKeys(base, view)') &&
-    drawer.includes('carryFilterContext(tab, base, view)'),
+    drawer.includes('carryFilterContext(tab, base, view, latest.filters, latest.caseNames)'),
   'browse-drawer.ts feeds a grouped build the keep-set and carries the filter ' +
     'context onto the tab it returns; test_browse.mjs asserts what the two functions do, ' +
     'this asserts the drawer actually calls them.',
@@ -1018,6 +1018,28 @@ assert.ok(
     'pairedWith argument, so a second groups tab is another argument rather than ' +
     'a second string comparison',
 );
+
+// A grouped build stamps the hours shown on the filters it freezes, and a
+// narrowed pin is tested over those hours from then on: the frame hands the
+// drawer the query's own hour filter, and the drawer's one call passes it.
+// A call passing null or nothing would freeze every pin over every hour.
+{
+  const frame = read('src/app/render-frame.ts');
+  const at = frame.indexOf('function browseFrame');
+  const body = frame.slice(at, frame.indexOf('\n}\n', at));
+  assert.match(
+    body,
+    /\bfilters: input\.query\.filters,/,
+    'browseFrame hands the drawer the hour filter the stats were computed under',
+  );
+  const calls = read('src/ui/browse-drawer.ts').match(/carryFilterContext\([^)]*\)/g) ?? [];
+  assert.deepEqual(
+    calls,
+    ['carryFilterContext(tab, base, view, latest.filters, latest.caseNames)'],
+    'the drawer stamps a frozen filter with the frame’s hour filter and Case names',
+  );
+  console.log('ok - a frozen filter is stamped with the hours the frame showed');
+}
 
 // The browse wiring declares the tabs; the frame collects them and builds the signature.
 const declareAt = wiring.indexOf('function declareBrowseTabs');
@@ -1369,7 +1391,7 @@ console.log('ok - a rebuild of the tabs closes a popover computed from the old o
 // units instead (values in tests/test_browse.mjs).
 assert.match(
   drawerModule,
-  /if \(declinedGroupBy\(tab\)\) \{[\s\S]*?\} else \{\s*tab = carryFilterContext\(tab, base, view\);/,
+  /if \(declinedGroupBy\(tab\)\) \{[\s\S]*?\} else \{\s*tab = carryFilterContext\(tab, base, view, latest\.filters, latest\.caseNames\);/,
   'browse-drawer.ts carries filter context only onto a build that actually grouped',
 );
 for (const surface of [
@@ -1981,4 +2003,251 @@ function htmlSinkViolations(text, usesTabulator) {
   console.log(
     'ok - browse cells are nodes, copies are escaped, and innerHTML is written only to clear',
   );
+}
+
+// Every group editor sets a member's factor with the one `.groups-mark`
+// button, so a kind without one would be a group that cannot subtract. The
+// editor draws the button from `memberMark`, and Apply returns the marks.
+for (const kind of ['area', 'bus', 'generator', 'interface']) {
+  const editor = read(`src/tables/${kind}/ui/groups.ts`);
+  assert.ok(
+    /\bmemberMark\b/.test(editor),
+    `the ${kind} group editor states a memberMark, or its members cannot be subtracted`,
+  );
+}
+assert.ok(
+  read('src/ui/membership-editor.ts').includes("'btn groups-mark'"),
+  'the shared editor draws the mark as the .groups-mark button the drive-app helpers find',
+);
+console.log('ok - every kind group editor states a memberMark, drawn as the .groups-mark button');
+
+// Apply carries a member's factor into the map. The editor is DOM, but the
+// fake DOM runs it: a map that restored a subtracted member, opened in the
+// editor and applied untouched, must still subtract it, and a click on a
+// member's mark must subtract that one. An Apply that handed the map no
+// factor would silently add every subtracted member back.
+{
+  FakeElement.prototype.focus ??= () => {};
+  const { createGroupKinds } = await import('../src/app/group-kinds.ts');
+  const generators = await import('../src/tables/generator/groups.ts');
+  const buses = await import('../src/tables/bus/groups.ts');
+  const kinds = createGroupKinds(
+    {
+      generatorRows: () => [],
+      busRows: () => [],
+      interfaceRows: () => [],
+      lookupFor: () => undefined,
+      bump: { generator() {}, bus() {}, interface() {} },
+    },
+    { say() {}, render() {}, recordEditor() {} },
+  );
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  /** Open `kind`'s editor, optionally click the mark on `flip`'s row, Apply. */
+  async function apply(kind, flip) {
+    kinds[kind].editFromTab(undefined);
+    const modal = document.body.children.at(-1);
+    if (flip !== undefined) {
+      const row = modal
+        .querySelectorAll('.groups-item')
+        .find((item) => item.dataset.name === flip && item.querySelector('.groups-mark'));
+      row.querySelector('.groups-mark').fire('click', { stopPropagation() {} });
+    }
+    modal.querySelector('.btn-primary').fire('click');
+    await settle();
+  }
+  const subtracted = (saved) => (saved.reversed ?? []).map(([group, keys]) => [group, [...keys]]);
+
+  generators.setGeneratorMembership(
+    new Map([['G', ['SAMPLE_GEN_1', 'SAMPLE_GEN_2']]]),
+    [],
+    new Map([['G', new Set(['SAMPLE_GEN_2'])]]),
+  );
+  await apply('generator');
+  assert.deepEqual(subtracted(generators.exportGeneratorGroups()), [['G', ['SAMPLE_GEN_2']]]);
+  await apply('generator', 'SAMPLE_GEN_1');
+  assert.deepEqual(subtracted(generators.exportGeneratorGroups()), [
+    ['G', ['SAMPLE_GEN_1', 'SAMPLE_GEN_2']],
+  ]);
+
+  buses.setBusMembership(new Map([['G', [101, 102]]]), [], new Map([['G', new Set([102])]]));
+  await apply('bus');
+  assert.deepEqual(subtracted(buses.exportBusGroups()), [['G', [102]]]);
+  await apply('bus', '101');
+  assert.deepEqual(subtracted(buses.exportBusGroups()), [['G', [101, 102]]]);
+
+  // Area's editor answers with CSV text, which is where its factor travels.
+  const groupings = await import('../src/tables/area/groupings.ts');
+  const { showGroupEditor } = await import('../src/tables/area/ui/groups.ts');
+  groupings.setGroupings('Name,Grouping,Sign\nSAMPLE_AREA_1,G,added\nSAMPLE_AREA_2,G,subtracted\n');
+  const answer = showGroupEditor({ present: new Set() });
+  document.body.children.at(-1).querySelector('.btn-primary').fire('click');
+  assert.equal(
+    (await answer).value,
+    'Name,Grouping,Sign\nSAMPLE_AREA_1,G,added\nSAMPLE_AREA_2,G,subtracted\n',
+    'an applied Area editor writes the Sign column its map holds',
+  );
+
+  // Area unmarked: the two-column file an unmarked build wrote, byte for byte.
+  groupings.setGroupings('Name,Grouping\nSAMPLE_AREA_1,G\nSAMPLE_AREA_2,G\n');
+  const plain = showGroupEditor({ present: new Set() });
+  document.body.children.at(-1).querySelector('.btn-primary').fire('click');
+  assert.equal((await plain).value, 'Name,Grouping\nSAMPLE_AREA_1,G\nSAMPLE_AREA_2,G\n');
+
+  // Save CSV, through the real editors: the file's text is the Blob handed
+  // to the download, so a stub of the object URL reads it back.
+  FakeElement.prototype.click ??= () => {};
+  const written = [];
+  URL.createObjectURL = (blob) => (written.push(blob), 'blob:test');
+  URL.revokeObjectURL = () => {};
+  async function saveText(open) {
+    const answer = open();
+    const modal = document.body.children.at(-1);
+    const button = modal.descendants().find((node) => node.textContent === 'Save CSV…');
+    const timer = globalThis.setTimeout;
+    // The download revokes its URL a minute later; do not hold the process.
+    globalThis.setTimeout = (fn, ms) => timer(fn, ms).unref();
+    try {
+      button.fire('click');
+    } finally {
+      globalThis.setTimeout = timer;
+    }
+    const cancel = modal.descendants().find((node) => node.textContent === 'Cancel');
+    cancel.fire('click');
+    await answer;
+    return written.pop().text();
+  }
+  const openArea = () => showGroupEditor({ present: new Set() });
+  const openGenerator = () => {
+    kinds.generator.editFromTab(undefined);
+    return Promise.resolve();
+  };
+  const openBus = () => {
+    kinds.bus.editFromTab(undefined);
+    return Promise.resolve();
+  };
+
+  groupings.setGroupings('Name,Grouping\nSAMPLE_AREA_1,G\nSAMPLE_AREA_2,G\n');
+  assert.equal(await saveText(openArea), 'Name,Grouping\nSAMPLE_AREA_1,G\nSAMPLE_AREA_2,G\n');
+  groupings.setGroupings('Name,Grouping,Sign\nSAMPLE_AREA_1,G,added\nSAMPLE_AREA_2,G,subtracted\n');
+  assert.equal(
+    await saveText(openArea),
+    'Name,Grouping,Sign\nSAMPLE_AREA_1,G,added\nSAMPLE_AREA_2,G,subtracted\n',
+  );
+
+  generators.setGeneratorMembership(new Map([['G', ['SAMPLE_GEN_1', 'SAMPLE_GEN_2']]]));
+  assert.equal(await saveText(openGenerator), 'Name,Grouping\nSAMPLE_GEN_1,G\nSAMPLE_GEN_2,G\n');
+  generators.setGeneratorMembership(
+    new Map([['G', ['SAMPLE_GEN_1', 'SAMPLE_GEN_2']]]),
+    [],
+    new Map([['G', new Set(['SAMPLE_GEN_2'])]]),
+  );
+  assert.equal(
+    await saveText(openGenerator),
+    'Name,Grouping,Sign\nSAMPLE_GEN_1,G,added\nSAMPLE_GEN_2,G,subtracted\n',
+  );
+  // A kept (bus, unit) row that subtracts is outside the model: it alone
+  // earns the column, and its own cell says subtracted.
+  generators.setGeneratorMembership(new Map([['G', ['SAMPLE_GEN_1']]]), [
+    { group: 'G', busId: '101', unitId: '9', reason: 'x', direction: 'reversed' },
+  ]);
+  assert.equal(
+    await saveText(openGenerator),
+    'Name,Bus ID,Unit ID,Grouping,Sign\nSAMPLE_GEN_1,,,G,added\n,101,9,G,subtracted\n',
+  );
+
+  buses.setBusMembership(new Map([['G', [101, 102]]]));
+  assert.equal(await saveText(openBus), 'BusID,Grouping\n101,G\n102,G\n');
+  buses.setBusMembership(new Map([['G', [101, 102]]]), [], new Map([['G', new Set([102])]]));
+  assert.equal(await saveText(openBus), 'BusID,Grouping,Sign\n101,G,added\n102,G,subtracted\n');
+
+  generators.clearGeneratorGroups();
+  buses.clearBusGroups();
+  console.log(
+    'ok - a group editor opened and applied keeps a subtracted member, and a click subtracts one',
+  );
+}
+
+// The Bus editor's Save CSV carries kept name rows, and a kept row that alone
+// subtracts earns the Sign column. Both ride on the wiring in
+// src/tables/bus/ui/groups.ts (`csvExtraRows`, `extraSigned`), so a rename or
+// removal there is red here, not a silent no-op Save in the app.
+{
+  FakeElement.prototype.focus ??= () => {};
+  FakeElement.prototype.click ??= () => {};
+  const { createGroupKinds } = await import('../src/app/group-kinds.ts');
+  const buses = await import('../src/tables/bus/groups.ts');
+  const kinds = createGroupKinds(
+    {
+      generatorRows: () => [],
+      busRows: () => [],
+      interfaceRows: () => [],
+      lookupFor: () => undefined,
+      bump: { generator() {}, bus() {}, interface() {} },
+    },
+    { say() {}, render() {}, recordEditor() {} },
+  );
+  const written = [];
+  URL.createObjectURL = (blob) => (written.push(blob), 'blob:test');
+  URL.revokeObjectURL = () => {};
+  async function saveText() {
+    kinds.bus.editFromTab(undefined);
+    const modal = document.body.children.at(-1);
+    const button = modal.descendants().find((node) => node.textContent === 'Save CSV…');
+    const timer = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms) => timer(fn, ms).unref();
+    try {
+      button.fire('click');
+    } finally {
+      globalThis.setTimeout = timer;
+    }
+    modal
+      .descendants()
+      .find((node) => node.textContent === 'Cancel')
+      .fire('click');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(written.length, 1, 'Save CSV handed one file to the download');
+    return written.pop().text();
+  }
+
+  buses.setBusMembership(new Map([['G', [101]]]), [
+    { group: 'G', name: 'Sample_Kept', reason: 'r' },
+  ]);
+  assert.equal(await saveText(), 'BusID,Name,Grouping\n101,,G\n,Sample_Kept,G\n');
+  // No member subtracts: only the kept row's own sign makes the file signed.
+  buses.setBusMembership(new Map([['G', [101]]]), [
+    { group: 'G', name: 'Sample, Kept', reason: 'r', direction: 'reversed' },
+  ]);
+  assert.equal(
+    await saveText(),
+    'BusID,Name,Grouping,Sign\n101,,G,added\n,"Sample, Kept",G,subtracted\n',
+  );
+
+  // The readout re-states a kept row against the BusList loaded now, so a
+  // list that names it once is never told "no BusList resolves".
+  const store = await import('../src/lookups/store.ts');
+  const { parseLookupCsv } = await import('../src/lookups/parse.ts');
+  function readout() {
+    kinds.bus.editFromTab(undefined);
+    const modal = document.body.children.at(-1);
+    const text = modal.descendants().find((node) => node.className === 'modal-readout').textContent;
+    modal
+      .descendants()
+      .find((node) => node.textContent === 'Cancel')
+      .fire('click');
+    return text;
+  }
+  buses.setBusMembership(new Map([['G', [101]]]), [
+    { group: 'G', name: 'SAMPLE_KEPT', reason: 'r' },
+  ]);
+  assert.match(readout(), /1 row\(s\) name a bus no BUS_GENERAL resolves/);
+  store.attachLookup(
+    parseLookupCsv('BUS_GENERAL,\nBusID,Name\n101,SAMPLE_ONE\n102,SAMPLE_KEPT', 'BusList.csv').rows,
+  );
+  const now = readout();
+  assert.match(now, /1 kept row\(s\) name one bus in the loaded BUS_GENERAL/);
+  assert.doesNotMatch(now, /no BUS_GENERAL resolves/);
+  store.clearLookups();
+  buses.clearBusGroups();
+  console.log('ok - the Bus editor Save CSV writes kept name rows, signed by a kept -1 alone');
+  console.log('ok - the Bus editor readout counts kept rows the loaded BusList now resolves');
 }

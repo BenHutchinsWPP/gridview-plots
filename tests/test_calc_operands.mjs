@@ -145,6 +145,68 @@ ok("the draw's own lookup finds an Area by its Case, so key and draw read one ta
   assert.equal(tableOfKind(context, 'constructor', 'case-1', 'area'), undefined);
 });
 
+ok(
+  'a group operand on a signed Area group reads the difference, and a sign-only edit moves its key',
+  async () => {
+    const { resolveDraw } = await import('../src/app/draw.ts');
+    const { createSeriesPool } = await import('../src/series/pool.ts');
+    const { setGroupings } = await import('../src/tables/area/groupings.ts');
+    const areas = ['SAMPLE_AREA_1', 'SAMPLE_AREA_2'];
+    const data = {
+      cube: new Float32Array(areas.length * H),
+      areas,
+      metrics: ['Load (MWh)'],
+      presence: new Uint8Array(areas.length).fill(1),
+      tou: new Uint8Array(H),
+      sourceColumns: ['Load (MWh)'],
+      firstYear: 2036,
+      numYears: 1,
+    };
+    data.cube.fill(1000, 0, H);
+    data.cube.fill(100, H, 2 * H);
+    const context = {
+      filters: NO_FILTERS,
+      caseLabel: () => 'SAMPLE_Summer',
+      caseNames: new Map(),
+      areaCases: () => [{ id: 'case-1', name: 'SAMPLE_Summer', color: '#000000', data }],
+      interfaceRows: () => [],
+      busRows: () => [],
+      generatorRows: () => [],
+      lines: createSeriesPool(),
+    };
+    let rev = 0;
+    const { host } = makeHost();
+    const real = createCalcOperands({
+      ...host,
+      kinds: ['area'],
+      tableOf: () => data,
+      resolve: (draw) => resolveDraw(context, draw),
+      groupsRev: () => String(rev),
+    });
+    const op = series('area', {
+      variable: 'Load (MWh)',
+      unit: 'MWh',
+      entity: undefined,
+      groupBy: 'Group',
+      groupValue: 'Net',
+    });
+    const edit = (csv) => {
+      setGroupings(csv);
+      rev++;
+    };
+    try {
+      edit('Name,Grouping\nSAMPLE_AREA_1,Net\nSAMPLE_AREA_2,Net');
+      const plain = real.operandKey(op);
+      assert.equal(real.resolveOperand(op).values[0], 1100);
+      edit('Name,Grouping,Sign\nSAMPLE_AREA_1,Net,added\nSAMPLE_AREA_2,Net,subtracted');
+      assert.equal(real.resolveOperand(op).values[0], 900, 'the operand reads the difference');
+      assert.notEqual(real.operandKey(op), plain, 'a sign-only edit moves the key');
+    } finally {
+      setGroupings('Name,Grouping\nAREA_AV,Northwest\nAREA_NV,Northwest');
+    }
+  },
+);
+
 ok('an unknown kind is refused with its one text, before any draw', () => {
   const { state, resolveOperand, operandKey } = makeHost();
   const result = resolveOperand(series('wind'));

@@ -137,7 +137,7 @@ export function createGroupKinds(source: GroupSource, host: GroupEditingHost) {
           mapping,
           indexForMapping(source.lookupFor('generatorlist'), mapping),
         ).summary,
-      set: (edit) => setGeneratorMembership(edit.members, edit.unresolved),
+      set: (edit) => setGeneratorMembership(edit.members, edit.unresolved, edit.reversed),
       summarize: () => summarizeGeneratorGroups(generatorListNames()),
       notes: generatorGroupNotes,
       exported: exportGeneratorGroups,
@@ -223,7 +223,7 @@ export function createGroupKinds(source: GroupSource, host: GroupEditingHost) {
       },
       load: (text, mapping: BusGroupMapping) =>
         loadBusGroups(text, mapping, indexForBusMapping(source.lookupFor('buslist'))).summary,
-      set: (edit) => setBusMembership(edit.members, edit.unresolved),
+      set: (edit) => setBusMembership(edit.members, edit.unresolved, edit.reversed),
       summarize: () => summarizeBusGroups(busListIds()),
       notes: busGroupNotes,
       exported: exportBusGroups,

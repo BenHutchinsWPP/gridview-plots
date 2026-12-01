@@ -345,6 +345,7 @@ function frameOf(over = {}) {
     busNames: () => new Map(),
     busKv: () => null,
     interfaceRange: () => ({}),
+    narrowedMembers: () => undefined,
     calculation: (id) => (live && id === 'calc-1' ? { calc, result } : undefined),
     lines: createSeriesPool(),
   };

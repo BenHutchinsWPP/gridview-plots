@@ -22,7 +22,7 @@
 //
 // Pane-neutral and kind-neutral: it reads facets, which every kind builds.
 
-import { kindNoun, subjectLabel, type SeriesFacets } from '../series/label';
+import { filterEntryText, kindNoun, subjectLabel, type SeriesFacets } from '../series/label';
 import { scalesOf } from '../series/scales';
 
 /** What placement reads of one drawn line. */
@@ -85,7 +85,7 @@ function bareQuantity(variable: string, unit: string): string {
 
 function filterText(facets: SeriesFacets | undefined): string {
   const filters = facets?.filters ?? [];
-  return filters.map((entry) => `${entry.label} ${entry.constraint}`).join('; ');
+  return filters.map(filterEntryText).join('; ');
 }
 
 /** Every value the same, and not blank. */

@@ -404,6 +404,7 @@ function makeGenList(rows) {
   assert.equal(mixed.warnings.length, 1, mixed.warnings.join(' | '));
   assert.match(mixed.warnings[0], /^1 summed unit has no PSSEMaxCap\(MW\) above 0/);
   assert.match(mixed.warnings[0], /\(UNLISTED\).*the line can read over 100%/);
+  assert.doesNotMatch(mixed.warnings[0], /PSSEMinCap/, 'an unsigned note names no min cap');
   ok('a group line summing a capless unit warns that it can read over 100%');
 
   // Without GeneratorList, the group's power is refused, as the tab refuses it.
@@ -418,6 +419,124 @@ function makeGenList(rows) {
   const unit = draw(mixedCase, { entity: 'G1 PV' }, { spec: { perUnit: true } });
   assert.equal(unit.rangeLabel, '% of peak', 'one unit still falls back to its peak');
   ok('a group line’s power as % of range needs GeneratorList, as on the Generator Groups tab');
+  clearGeneratorGroups();
+
+  const netCase = makeCase({
+    generators: ['SAMPLE_GEN_1', 'SAMPLE_GEN_3'],
+    fill: (i) => [1000, 10][i],
+  });
+  setGeneratorMembership(
+    new Map([['Net', ['SAMPLE_GEN_1', 'SAMPLE_GEN_3']]]),
+    [],
+    new Map([['Net', new Set(['SAMPLE_GEN_3'])]]),
+  );
+  const netLine = draw(netCase, { groupBy: GENERATOR_GROUP_BY, value: 'Net' });
+  assert.equal(netLine.values[0], 990);
+  assert.deepEqual([...netLine.summed].sort(), ['SAMPLE_GEN_1', 'SAMPLE_GEN_3']);
+  ok('a generator group subtracts its -1 unit and names both as summed');
+  clearGeneratorGroups();
+}
+
+{
+  // A subtracted unit's caps flip: -min joins the upper cap, -max the lower.
+  clearLookups();
+  attachLookup(
+    parseLookupCsv(
+      makeGenList([
+        'SAMPLE_GEN_1,101,AREA_AV,Gas,2000,1',
+        'SAMPLE_GEN_2,102,AREA_AV,Gas,2000,1',
+        'SAMPLE_GEN_3,103,AREA_AV,Gas,500,1',
+        'SAMPLE_GEN_4,104,AREA_AV,Gas,100,',
+        'SAMPLE_GEN_5,105,AREA_AV,Oil,100,0',
+        'SAMPLE_GEN_6,106,AREA_AV,Oil,,1',
+        'SAMPLE_GEN_7,107,AREA_AV,Oil,,1234.5',
+      ]),
+      'GeneratorList.csv',
+    ).rows,
+  );
+  const gens = [
+    'SAMPLE_GEN_1',
+    'SAMPLE_GEN_2',
+    'SAMPLE_GEN_3',
+    'SAMPLE_GEN_4',
+    'SAMPLE_GEN_5',
+    'SAMPLE_GEN_6',
+    'SAMPLE_GEN_7',
+  ];
+  const fills = [1000, 100, 10, 5, 7, 3, 1];
+  const flipCase = makeCase({ generators: gens, fill: (i) => fills[i] });
+  const pct = (value) =>
+    draw(flipCase, { groupBy: GENERATOR_GROUP_BY, value }, { spec: { perUnit: true } });
+  const close = (actual, expected, label) =>
+    assert.ok(Math.abs(actual - expected) < 0.01, `${label}: ${actual} vs ${expected}`);
+
+  setGeneratorMembership(
+    new Map([
+      ['Up', ['SAMPLE_GEN_1', 'SAMPLE_GEN_2', 'SAMPLE_GEN_3']],
+      ['Down', ['SAMPLE_GEN_1', 'SAMPLE_GEN_3']],
+      ['Alone', ['SAMPLE_GEN_1']],
+      ['Plain', ['SAMPLE_GEN_1', 'SAMPLE_GEN_2', 'SAMPLE_GEN_3']],
+      ['Capless', ['SAMPLE_GEN_1', 'SAMPLE_GEN_4']],
+      ['Gas', ['SAMPLE_GEN_1', 'SAMPLE_GEN_3']],
+      ['Zero', ['SAMPLE_GEN_5']],
+      ['Big', ['SAMPLE_GEN_7']],
+      ['NoMax', ['SAMPLE_GEN_1', 'SAMPLE_GEN_6']],
+    ]),
+    [],
+    new Map([
+      ['Up', new Set(['SAMPLE_GEN_3'])],
+      ['Down', new Set(['SAMPLE_GEN_1'])],
+      ['Alone', new Set(['SAMPLE_GEN_1'])],
+      ['Capless', new Set(['SAMPLE_GEN_4'])],
+      ['Gas', new Set(['SAMPLE_GEN_3'])],
+      ['Zero', new Set(['SAMPLE_GEN_5'])],
+      ['Big', new Set(['SAMPLE_GEN_7'])],
+      ['NoMax', new Set(['SAMPLE_GEN_6'])],
+    ]),
+  );
+  close(pct('Up').values[0], (1090 / 3999) * 100, 'above: 1090 over 2000+2000-1');
+  const down = pct('Down');
+  assert.ok(down.values[0] < 0, 'GEN_3 less GEN_1 is negative');
+  close(down.values[0], (-990 / 1999) * 100, 'below: -990 over 1-2000');
+  assert.doesNotMatch(down.rangeLabel, /peak/, 'both sides divide by a limit');
+  const alone = pct('Alone');
+  assert.equal(alone.values, null);
+  assert.equal(
+    alone.refusal,
+    '"Alone" has no positive summed cap: its added units\' PSSEMaxCap(MW) less its subtracted units\' PSSEMinCap(MW) is -1 MW, so it has no % of range.',
+  );
+  const zero = pct('Zero');
+  assert.equal(zero.values, null, 'an upper cap of exactly 0 refuses');
+  assert.match(zero.refusal, /is 0 MW, so it has no % of range/);
+  assert.match(
+    pct('Big').refusal,
+    /is -1,235 MW, so/,
+    'the figure is written as the app writes numbers',
+  );
+  close(pct('Plain').values[0], (1110 / 4500) * 100, 'an all-added group divides as before');
+  const capless = pct('Capless');
+  close(
+    capless.values[0],
+    ((1000 - 5) / 2000) * 100,
+    'a subtracted unit with no min adds nothing above',
+  );
+  assert.match(
+    capless.warnings.join(' '),
+    /1 subtracted unit has no PSSEMinCap\(MW\) or no PSSEMaxCap\(MW\) above 0.*\(SAMPLE_GEN_4\).*can read low/,
+    'and is named, with the direction it errs',
+  );
+  const noMax = pct('NoMax');
+  assert.ok(noMax.values, noMax.refusal);
+  assert.match(
+    noMax.warnings.join(' '),
+    /\(SAMPLE_GEN_6\).*can read low/,
+    'a subtracted unit with no max is named too',
+  );
+  assert.doesNotMatch(noMax.warnings.join(' '), /over 100%/);
+  const fuel = draw(flipCase, { groupBy: 'FuelType', value: 'Gas' }, { spec: { perUnit: true } });
+  assert.ok(fuel.values, fuel.refusal);
+  close(fuel.values[0], (1115 / 4600) * 100, 'an attribute bucket keeps every unit added');
+  ok('a generator group flips a subtracted unit’s caps, refuses a non-positive upper cap');
   clearGeneratorGroups();
 }
 
@@ -573,6 +692,38 @@ function drawBus(data, subject, { filters = NO_FILTERS, spec = {} } = {}) {
   ok('an extensive quantity sums across a bus group, and an empty group refuses by name');
   clearBusGroups();
 
+  // A subtracted bus: 90001 (+1) less 90002 (-1), as an authored group and
+  // as a pin that froze its members as strings.
+  const signed = makeBusCase({
+    buses: [90001, 90002],
+    names: ['SAMPLE_BUS_1', 'SAMPLE_BUS_2'],
+    quantity: 'Unserved Load (MWh)',
+    fill: (i) => [1000, 100][i],
+  });
+  setBusMembership(new Map([['Net', [90001, 90002]]]), [], new Map([['Net', new Set([90002])]]));
+  const net = drawBus(signed, { groupBy: BUS_GROUP_BY, value: 'Net' });
+  assert.equal(net.values[0], 900);
+  assert.deepEqual([...net.summed].sort(), [90001, 90002]);
+  const frozenNet = drawBus(signed, {
+    groupBy: BUS_GROUP_BY,
+    value: 'Net',
+    members: ['90001', '90002'],
+  });
+  assert.equal(frozenNet.values[0], 900, 'a frozen string member list still finds its signs');
+  const aloneNet = drawBus(signed, { groupBy: BUS_GROUP_BY, value: 'Net', members: ['90002'] });
+  assert.equal(aloneNet.values[0], -100, 'a pin of the subtracted bus alone is negative');
+  // The same pin after the group stops subtracting: the sign is the map's,
+  // read at draw, so the pin follows the edit.
+  setBusMembership(new Map([['Net', [90001, 90002]]]));
+  const editedNet = drawBus(signed, {
+    groupBy: BUS_GROUP_BY,
+    value: 'Net',
+    members: ['90001', '90002'],
+  });
+  assert.equal(editedNet.values[0], 1100, 'a frozen pin takes the sign the map holds now');
+  ok('a bus group subtracts its -1 member, unfrozen and as a frozen pin');
+  clearBusGroups();
+
   // An LMP as % of range: no limit, so the peak; a negative hour divides by
   // the trough.
   const lmp = makeBusCase({ fill: (_i, h) => (h === 0 ? -20 : h === 1 ? 80 : 40) });
@@ -714,6 +865,32 @@ function drawArea(
   assert.equal(groupPct.stats.max, 25, 'the sum over its unfiltered peak');
   assert.equal(groupPct.rangeLabel, '% of peak');
   ok('an Area line as % of range divides by its own unfiltered peak, a grouping after it sums');
+}
+
+{
+  const lmp = 'Avg LMP Weighted by Load ($/MWh)';
+  const metrics = ['Load (MWh)', lmp];
+  const data = makeAreaCase({
+    areas: ['SAMPLE_AREA_1', 'SAMPLE_AREA_2'],
+    metrics,
+    fill: (a, m) => (m === 0 ? [1000, 100][a] : 50),
+  });
+  setGroupings('Name,Grouping\nSAMPLE_AREA_1,Net\nSAMPLE_AREA_2,Net');
+  const pinned = { groupBy: 'grouping', value: 'Net', members: ['SAMPLE_AREA_1', 'SAMPLE_AREA_2'] };
+  assert.notEqual(drawArea(data, pinned, { metric: lmp }).values, null, 'weighted while all +1');
+  assert.equal(drawArea(data, pinned).values[0], 1100);
+
+  setGroupings('Name,Grouping,Sign\nSAMPLE_AREA_1,Net,added\nSAMPLE_AREA_2,Net,subtracted');
+  assert.equal(drawArea(data, pinned).values[0], 900, 'the factor is read live from the map');
+  const alone = drawArea(data, { ...pinned, members: ['SAMPLE_AREA_2'] });
+  assert.equal(alone.values[0], -100, 'a pin of the subtracted area alone is negative');
+  const refused = drawArea(data, pinned, { metric: lmp });
+  assert.equal(refused.values, null, 'a pin made before its group gained a -1 refuses on redraw');
+  assert.match(refused.refusal, /this group subtracts an area/);
+  const refusedAlone = drawArea(data, { ...pinned, members: ['SAMPLE_AREA_2'] }, { metric: lmp });
+  assert.equal(refusedAlone.values, null, 'also for one area');
+  ok('an Area group line subtracts its -1 area and refuses a weighted mean that does');
+  setGroupings('Name,Grouping\nAREA_AV,Northwest\nAREA_NV,Northwest');
 }
 
 {

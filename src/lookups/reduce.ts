@@ -180,6 +180,7 @@ export function reduceSignedMembers(
   entityNames: ArrayLike<string | number>,
   coefficients: ReadonlyMap<string | number, number>,
   out: Float32Array,
+  summed?: (string | number)[],
 ): number {
   checkOut(out, planeLength);
   out.fill(NaN);
@@ -189,6 +190,7 @@ export function reduceSignedMembers(
     const coefficient = coefficients.get(entityNames[i]);
     if (coefficient === undefined) continue;
     count++;
+    summed?.push(entityNames[i]);
     const start = i * planeLength;
     for (let h = 0; h < planeLength; h++) {
       const val = cube[start + h];

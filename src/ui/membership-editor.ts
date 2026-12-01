@@ -33,6 +33,12 @@ export interface MemberMark {
   csv(marked: boolean): string;
   /** The pairs the editor opens with marked. */
   initial: readonly MarkKey[];
+  /** The saved file's mark column is written only when some pair is marked
+   * (or `extraSigned` says a kept row is), so an unmarked membership saves
+   * the file it always did. */
+  optionalColumn?: boolean;
+  /** Whether a row the file keeps outside the model is marked. */
+  extraSigned?: () => boolean;
 }
 
 /** The file a membership came from, when Apply took one loaded in the
@@ -77,15 +83,15 @@ export interface MembershipEditorSpec<T> {
   confirmLabel: string;
   downloadName: string;
   /** The saved file's header, asked at SAVE time: it may depend on what is
-   * loaded now. */
-  csvHeader(): string;
+   * loaded now. `signed` is whether the mark column is written. */
+  csvHeader(signed: boolean): string;
   /** One pair's cells when the file has more than two columns; the WHOLE row,
    * since column order is the file's meaning. Default `[name, group]`, plus
-   * the mark as a third column for a kind with `memberMark`. */
-  csvCells?(name: string, group: string, marked: boolean): readonly string[];
+   * the mark as a third column for a kind with `memberMark` when `signed`. */
+  csvCells?(name: string, group: string, marked: boolean, signed: boolean): readonly string[];
   /** Rows the file must keep that are not editable membership (unresolved
    * generator pairs), so a save never shrinks the fleet. */
-  csvExtraRows?(): readonly (readonly string[])[];
+  csvExtraRows?(signed: boolean): readonly (readonly string[])[];
   /** Why a member cannot be plotted, or null when it can. */
   problem(name: string): string | null;
   /** Identifiers a name does not carry (a generator's bus number and unit
@@ -260,11 +266,26 @@ export function showMembershipEditor<T>(
       const mark = spec.memberMark;
       const cells =
         spec.csvCells ??
-        ((name: string, group: string, marked: boolean) =>
-          mark === undefined ? [name, group] : [name, group, mark.csv(marked)]);
-      const blob = new Blob([model.toCsv(spec.csvHeader(), cells, spec.csvExtraRows?.() ?? [])], {
-        type: 'text/csv',
-      });
+        ((name: string, group: string, marked: boolean, signed: boolean) =>
+          mark === undefined || !signed ? [name, group] : [name, group, mark.csv(marked)]);
+      const options =
+        mark === undefined
+          ? undefined
+          : {
+              optional: mark.optionalColumn === true,
+              extraSigned: mark.extraSigned?.() ?? false,
+            };
+      const blob = new Blob(
+        [
+          model.toCsv(
+            spec.csvHeader,
+            cells,
+            (signed) => spec.csvExtraRows?.(signed) ?? [],
+            options,
+          ),
+        ],
+        { type: 'text/csv' },
+      );
       saveBlob(blob, spec.downloadName);
     });
     const cancel = document.createElement('button');

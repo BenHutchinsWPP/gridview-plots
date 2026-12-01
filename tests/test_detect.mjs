@@ -69,6 +69,11 @@ const EDITOR_HEADERS = [
   ['BusID,Grouping', ['bus']],
   ['Name,Grouping,Direction', ['interface']],
   ['Name,Bus ID,Unit ID,Grouping', ['generator']],
+  ['Name,Grouping,Sign', ['area', 'generator']],
+  ['Name,Bus ID,Unit ID,Grouping,Sign', ['generator']],
+  ['BusID,Grouping,Sign', ['bus']],
+  ['BusID,Name,Grouping', ['bus']],
+  ['BusID,Name,Grouping,Sign', ['bus']],
 ];
 for (const [header] of EDITOR_HEADERS) {
   check(`an editor's "${header}" file classifies as groupings`, () => {

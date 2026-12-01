@@ -104,6 +104,36 @@ export interface BrowseFreshness {
    * name is a different ranking. The Interface tab's "% of range" divides by
    * these. */
   limits: { shared: object | undefined; cases: ReadonlyMap<string, object> };
+  /** The loaded Cases (id, name, label) and every table's identity, as one
+   * string. A narrowed pin's members depend on them too. */
+  loaded?: string;
+}
+
+/**
+ * Every freshness term but the Calculations', as the strings both the
+ * drawer's rebuild signature and a narrowed pin's cache are keyed on. One
+ * function builds them, so an input added to `BrowseFreshness` reaches both.
+ */
+export function freshnessTerms(freshness: BrowseFreshness): Record<string, string | number> {
+  const limits = [freshness.limits.shared ? String(identityOf(freshness.limits.shared)) : '-'];
+  for (const [caseId, table] of freshness.limits.cases)
+    limits.push(`${caseId}#${identityOf(table)}`);
+  return {
+    lookups: [...freshness.lookups]
+      .map(([variant, list]) => `${variant}#${identityOf(list)}`)
+      .join(','),
+    groupingsRev: freshness.groupingsRev,
+    generatorGroupsRev: freshness.generatorGroupsRev,
+    busGroupsRev: freshness.busGroupsRev,
+    interfaceGroupsRev: freshness.interfaceGroupsRev,
+    limits: limits.join(','),
+    loaded: freshness.loaded ?? '',
+  };
+}
+
+/** A narrowed pin's revision: `freshnessTerms` as one string. */
+export function freshnessKey(freshness: BrowseFreshness): string {
+  return JSON.stringify(freshnessTerms(freshness));
 }
 
 export interface FrameInput<B> {
@@ -139,6 +169,7 @@ export interface BrowseFrame<B> {
   variables: readonly string[];
   variable: string;
   hourFilter: string;
+  filters: Filters;
 }
 
 export interface Frame<B> {
@@ -231,24 +262,11 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
  * so every term is built here from a named field of `BrowseFreshness`. */
 function browseFrame<B>(input: FrameInput<B>): BrowseFrame<B> {
   const { freshness } = input;
-  const limits = [freshness.limits.shared ? String(identityOf(freshness.limits.shared)) : '-'];
-  for (const [caseId, table] of freshness.limits.cases)
-    limits.push(`${caseId}#${identityOf(table)}`);
   // The dropdown lists the ACTIVE tab's quantities (a tab can vanish with its
   // last table).
   const collected = collectBrowseTabs(
     input.declareTabs(),
-    {
-      lookups: [...freshness.lookups]
-        .map(([variant, list]) => `${variant}#${identityOf(list)}`)
-        .join(','),
-      groupingsRev: freshness.groupingsRev,
-      generatorGroupsRev: freshness.generatorGroupsRev,
-      busGroupsRev: freshness.busGroupsRev,
-      interfaceGroupsRev: freshness.interfaceGroupsRev,
-      calculations: freshness.calculations,
-      limits: limits.join(','),
-    },
+    { ...freshnessTerms(freshness), calculations: freshness.calculations },
     input.activeTabId,
   );
   return {
@@ -257,5 +275,6 @@ function browseFrame<B>(input: FrameInput<B>): BrowseFrame<B> {
     variables: collected.shown?.variables ?? [],
     variable: collected.shown?.variable ?? '',
     hourFilter: filtersLabel(input.query.filters),
+    filters: input.query.filters,
   };
 }

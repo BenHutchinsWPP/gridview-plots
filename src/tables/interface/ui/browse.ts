@@ -77,6 +77,8 @@ export interface InterfaceBrowseInput {
   /** One path's hourly limits in one Case over `numYears` from `year`, as
    * long as its table's plane; absent means none anywhere. */
   limitsOf?: (caseId: string, interfaceName: string, year: number, numYears: number) => RangeLimits;
+  /** Only these paths are listed, dropped before ranking. */
+  only?: ReadonlySet<string | number>;
 }
 
 export function buildInterfaceTab(input: InterfaceBrowseInput): BrowseTab {
@@ -103,6 +105,7 @@ export function buildInterfaceTab(input: InterfaceBrowseInput): BrowseTab {
 
     for (let i = 0; i < table.data.interfaces.length; i++) {
       const name = table.data.interfaces[i];
+      if (input.only !== undefined && !input.only.has(name)) continue;
       refs.push(
         withRowId({
           kind: 'interface',

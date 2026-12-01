@@ -15,6 +15,7 @@
 //     `0.42100000000000004`, and the percent was already the exact text.
 
 import { dayOfMonth, monthOf } from './chart-format';
+import { csvField } from '../lookups/parse';
 import {
   MONTH_NAMES,
   SLOT_MONTH_STARTS,
@@ -23,7 +24,7 @@ import {
   type YearSpan,
 } from '../model/calendar';
 import { NO_YEAR } from '../app/boxes';
-import { kindNoun, shortLabels, type SeriesFacets } from '../series/label';
+import { filterEntryText, kindNoun, shortLabels, type SeriesFacets } from '../series/label';
 
 /** The hour columns, in the order `hourFields` writes them. HourOfYear is
  * the 0-based hour of the leap-calendar slot, not of the real year: Mar 1 HE 1
@@ -36,12 +37,7 @@ export function hourFields(hour: number): string {
   return `${MONTH_NAMES[monthOf(hour)]},${dayOfMonth(hour)},${(hour % 24) + 1},${hour}`;
 }
 
-/** One CSV field, quoted when it carries a delimiter. `;` counts: it is the
- * list separator Excel splits on in comma-decimal locales, and series labels
- * carry it. */
-export function csvField(value: string): string {
-  return /[",;\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
-}
+export { csvField };
 
 /** Drop a decimal's trailing zeros (and a bare point), keeping any exponent. */
 function trimZeros(text: string): string {
@@ -231,10 +227,7 @@ function keyFields(entry: HourlyEntry, withYears: boolean): [string, string][] {
     ['Case', orNone(facets.caseLabel)],
     ['Subject', facets.subject],
     ['Group-by', orNone(facets.groupBy)],
-    [
-      'Filters',
-      orNone(facets.filters?.map((entry) => `${entry.label} ${entry.constraint}`).join('; ')),
-    ],
+    ['Filters', orNone(facets.filters?.map(filterEntryText).join('; '))],
     ['Variable', facets.variable],
     ['Unit', unitOf(entry)],
     // `% of limit` names a percent's divisor; the cells are ratios of it.

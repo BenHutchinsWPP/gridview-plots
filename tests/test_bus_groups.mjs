@@ -22,6 +22,9 @@ import './test_loader.mjs';
 
 const {
   BUS_GROUP_BY,
+  busEditorShape,
+  keptRowsNowResolved,
+  keptSigned,
   EDITOR_CSV_HEADERS,
   EDITOR_MAPPING,
   adoptBusGroups,
@@ -30,6 +33,7 @@ const {
   busesInGroup,
   chosenBusGroupMapping,
   clearBusGroups,
+  coefficientsOfGroup,
   exportBusGroups,
   hasBusGroups,
   loadBusGroups,
@@ -216,6 +220,42 @@ const NAME_MAPPING = { key: { by: 'name', nameColumn: 'Bus Name' }, groupColumn:
   ok('a refused file leaves the loaded map exactly as it was');
 }
 
+{
+  clearBusGroups();
+  // Kept rows alone are no map, and the refusal says why rather than nothing.
+  assert.throws(
+    () =>
+      planBusGroups('Bus Name,Grouping\nNOWHERE,North SYN\nNOWHERE,South SYN', NAME_MAPPING, INDEX),
+    /produced no group membership.*carries no bus named "NOWHERE"\. \(2 row\(s\)\)/,
+  );
+  assert.equal(hasBusGroups(), false);
+  ok('a file of only unresolved names is refused, naming each reason with its row count');
+
+  // A file read against the wrong list has a reason per name; the message
+  // names five and counts the rest.
+  const many = Array.from({ length: 40 }, (_, i) => `SAMPLE_GONE${i},G`).join('\n');
+  assert.throws(
+    () => planBusGroups(`Bus Name,Grouping\n${many}`, NAME_MAPPING, INDEX),
+    (error) => {
+      assert.match(error.message, /SAMPLE_GONE4"/);
+      assert.doesNotMatch(error.message, /SAMPLE_GONE5"/);
+      assert.match(error.message, /And 35 more reason\(s\)\.$/);
+      return true;
+    },
+  );
+  ok('a refusal of many unresolved names names five reasons and counts the rest');
+
+  // A later list that names a kept bus once is counted, and only counted.
+  const kept = [
+    { group: 'G', name: 'SYNFLATS', reason: 'BUS_GENERAL carries no bus named "SYNFLATS".' },
+    { group: 'G', name: 'SPRUCEFORK', reason: 'names 2 buses' },
+    { group: 'G', name: 'NOWHERE', reason: 'carries no bus named' },
+  ];
+  assert.equal(keptRowsNowResolved(kept, INDEX), 1, 'only the uniquely named bus resolves');
+  assert.equal(keptRowsNowResolved(kept, undefined), 0, 'no list resolves nothing');
+  ok('kept rows a later BusList resolves to one bus are counted');
+}
+
 // ------------------------------------------------------------- the editor
 
 {
@@ -308,13 +348,262 @@ const NAME_MAPPING = { key: { by: 'name', nameColumn: 'Bus Name' }, groupColumn:
   const saved = model.toCsv('BusID,Grouping');
   const verdict = classify(new TextEncoder().encode(saved), 'BusGroups.csv');
   assert.equal(verdict.kind, 'groupings', verdict.reason);
-  assert.deepEqual(EDITOR_CSV_HEADERS, [['BusID', 'Grouping']], 'and it is what the editor writes');
+  assert.deepEqual(
+    EDITOR_CSV_HEADERS,
+    [
+      ['BusID', 'Grouping'],
+      ['BusID', 'Grouping', 'Sign'],
+      ['BusID', 'Name', 'Grouping'],
+      ['BusID', 'Name', 'Grouping', 'Sign'],
+    ],
+    'and it is what the editor writes, the plain header first',
+  );
   assert.deepEqual(verdict.writtenBy, ['bus'], 'only the bus editor writes this header');
   assert.deepEqual(
     planBusGroups(saved, EDITOR_MAPPING, undefined).members.get('SAMPLE_NORTH'),
     [90001, 90002],
   );
   ok("the bus editor's saved file is a groupings drop, and reloads to the same map");
+}
+
+// ----------------------------------------------------- the factor on a member
+
+const SIGN_MAPPING = { ...ID_MAPPING, directionColumn: 'Sign' };
+
+{
+  clearBusGroups();
+  const file = [
+    'BusID,Grouping,Sign',
+    '4101,SAMPLE_N,subtracted',
+    '4102,SAMPLE_N,-1',
+    '4103,SAMPLE_N,reversed',
+    '4104,SAMPLE_N,',
+    '4101,SAMPLE_S,added',
+  ].join('\n');
+  const plan = planBusGroups(file, SIGN_MAPPING, undefined);
+  assert.deepEqual([...plan.reversed.get('SAMPLE_N')], [4101, 4102, 4103]);
+  assert.equal(plan.reversed.has('SAMPLE_S'), false);
+  assert.equal(plan.reversedCount, 3);
+  assert.deepEqual(plan.refusals, []);
+  loadBusGroups(file, SIGN_MAPPING, undefined);
+  assert.deepEqual(
+    [...coefficientsOfGroup('SAMPLE_N')],
+    [
+      [4101, -1],
+      [4102, -1],
+      [4103, -1],
+      [4104, 1],
+    ],
+  );
+  assert.deepEqual(busesInGroup('SAMPLE_N'), [4101, 4102, 4103, 4104], 'order is kept');
+  ok('a Sign column reads subtracted, -1, reversed and blank; the map holds each bus its factor');
+}
+
+{
+  const file = [
+    'BusID,Grouping,Sign',
+    '4101,SAMPLE_N,subtracted',
+    '4102,SAMPLE_N,sideways',
+    '4101,SAMPLE_N,added',
+    '4103,SAMPLE_N,added',
+  ].join('\n');
+  const plan = planBusGroups(file, SIGN_MAPPING, undefined);
+  assert.equal(plan.refusals.length, 2);
+  assert.match(plan.refusals[0].reason, /"sideways" is not a direction/);
+  assert.match(plan.refusals[1].reason, /both signs/);
+  assert.equal(plan.refusals[1].rows, 1);
+  assert.deepEqual(plan.members.get('SAMPLE_N'), [4101, 4103]);
+  assert.deepEqual([...plan.reversed.get('SAMPLE_N')], [4101], 'the first row keeps it');
+  assert.equal(plan.reversedCount, 1);
+
+  const same = ['BusID,Grouping,Sign', '4101,G,-1', '4101,G,subtracted'].join('\n');
+  assert.deepEqual(planBusGroups(same, SIGN_MAPPING, undefined).refusals, []);
+  ok('an unknown cell is refused and counted; a pair given both signs keeps the first row');
+}
+
+{
+  const file = ['BusID,Grouping,Sign', '4101,G,subtracted'].join('\n');
+  const plan = planBusGroups(file, ID_MAPPING, undefined);
+  assert.equal(plan.reversed.size, 0);
+  assert.throws(
+    () => planBusGroups(file, { ...ID_MAPPING, directionColumn: 'Missing' }, undefined),
+    /"Missing" column/,
+  );
+  ok('with no direction column mapped every bus is added, and a missing one refuses the file');
+}
+
+{
+  clearBusGroups();
+  const file = [
+    'Bus Name,Grouping,Sign',
+    'SYNFLATS,G,added',
+    'SPRUCEFORK,G,subtracted',
+    'NOWHERE,G,added',
+  ].join('\n');
+  const mapping = { ...NAME_MAPPING, directionColumn: 'Sign' };
+  loadBusGroups(file, mapping, INDEX);
+  assert.deepEqual(
+    unresolvedBusMembershipRows().map((row) => row.direction),
+    ['reversed', undefined],
+  );
+  assert.deepEqual(exportBusGroups().mapping, mapping);
+  adoptBusGroups(JSON.parse(JSON.stringify(exportBusGroups())));
+  assert.equal(chosenBusGroupMapping().directionColumn, 'Sign');
+  assert.equal(unresolvedBusMembershipRows()[0].direction, 'reversed');
+  ok('a kept name row carries its sign through load, export and adopt');
+}
+
+{
+  clearBusGroups();
+  setBusMembership(
+    new Map([['SAMPLE_N', [4101, 4102]]]),
+    [],
+    new Map([
+      ['SAMPLE_N', new Set([4102, 9999])],
+      ['Gone', new Set([4101])],
+    ]),
+  );
+  assert.deepEqual(exportBusGroups().reversed, [['SAMPLE_N', [4102]]]);
+  // A frozen list reaches the resolver as numbers; a key the map lacks is +1.
+  const frozen = coefficientsOfGroup('SAMPLE_N', [4102, 4101, 7777]);
+  assert.deepEqual(
+    [...frozen],
+    [
+      [4102, -1],
+      [4101, 1],
+      [7777, 1],
+    ],
+  );
+  assert.equal(frozen.get(4102), -1, 'keys are numbers, so a bus id finds its sign');
+  assert.equal(frozen.has('4102'), false);
+  setBusMembership(new Map([['SAMPLE_N', [4101]]]));
+  assert.equal('reversed' in exportBusGroups(), false, 'a re-set clears the old signs');
+  ok('the editor setter keeps only pairs that name members; a frozen key the map lacks is +1');
+}
+
+{
+  const { classify } = await import('../src/detect.ts');
+  const verdict = classify(
+    new TextEncoder().encode('BusID,Grouping,Sign\n4101,G,added\n'),
+    'BusGroups.csv',
+  );
+  assert.equal(verdict.kind, 'groupings', verdict.reason);
+  assert.deepEqual(verdict.writtenBy, ['bus']);
+  ok("the bus editor's signed header is a groupings drop only the bus editor writes");
+}
+
+// -------------------------------------------- kept name rows in Save CSV
+
+{
+  // The Save CSV's text, composed as the editor does: header, member rows,
+  // then kept rows, through the pure shape.
+  const save = (members, kept, reversed = new Set()) => {
+    const signed = reversed.size > 0 || keptSigned(kept);
+    const shape = busEditorShape(kept, signed);
+    return (
+      [
+        shape.columns.join(','),
+        ...members.map(([id, group]) =>
+          shape.row(id, group, reversed.has(`${group}|${id}`) ? 'reversed' : 'forward').join(','),
+        ),
+        ...kept.map((r) => shape.keptRow(r.name, r.group, r.direction ?? 'forward').join(',')),
+      ].join('\n') + '\n'
+    );
+  };
+  const MEMBERS = [
+    ['4101', 'G'],
+    ['4103', 'G'],
+  ];
+  const SIGNED_READ = { ...EDITOR_MAPPING, directionColumn: 'Sign' };
+
+  assert.equal(save(MEMBERS, []), 'BusID,Grouping\n4101,G\n4103,G\n');
+  assert.equal(
+    save(MEMBERS, [], new Set(['G|4103'])),
+    'BusID,Grouping,Sign\n4101,G,added\n4103,G,subtracted\n',
+  );
+  assert.deepEqual(EDITOR_CSV_HEADERS[0], ['BusID', 'Grouping'], 'plain header stays first');
+  assert.deepEqual(EDITOR_CSV_HEADERS[1], ['BusID', 'Grouping', 'Sign']);
+  assert.equal(keptSigned([{ group: 'G', name: 'X', reason: '', direction: 'reversed' }]), true);
+  assert.equal(keptSigned([{ group: 'G', name: 'X', reason: '' }]), false);
+  ok('a map without kept rows saves exactly the bytes it always did');
+
+  const kept = [
+    { group: 'G', name: 'Ghost_Plus', reason: 'r' },
+    { group: 'G', name: 'Ghost, Minus', reason: 'r', direction: 'reversed' },
+  ];
+  const text = save(MEMBERS, kept);
+  assert.equal(
+    text,
+    'BusID,Name,Grouping,Sign\n4101,,G,added\n4103,,G,added\n' +
+      ',Ghost_Plus,G,added\n,"Ghost, Minus",G,subtracted\n',
+  );
+  {
+    const plan = planBusGroups(text, SIGNED_READ, INDEX);
+    assert.deepEqual(plan.members.get('G'), [4101, 4103]);
+    assert.deepEqual(
+      plan.kept.map(({ group, name, direction }) => [group, name, direction]),
+      [
+        ['G', 'Ghost_Plus', undefined],
+        ['G', 'Ghost, Minus', 'reversed'],
+      ],
+      'names keep their case through Save CSV and a reload',
+    );
+  }
+  // With no BusList a name row is refused and counted, as in any name-keyed
+  // file, so no kept row carries a reason that a later list would falsify.
+  {
+    const plan = planBusGroups(text, SIGNED_READ, undefined);
+    assert.deepEqual(plan.members.get('G'), [4101, 4103]);
+    assert.deepEqual(plan.kept, []);
+    assert.equal(plan.refusals.length, 1);
+    assert.equal(plan.refusals[0].rows, 2);
+    assert.match(plan.refusals[0].reason, /needs .* loaded/);
+  }
+  ok(
+    '+1 and -1 kept rows, one with a comma, round-trip with a BusList; with none they are refused',
+  );
+
+  const unsigned = save(MEMBERS, [kept[0]]);
+  assert.equal(unsigned.split('\n')[0], 'BusID,Name,Grouping');
+  assert.equal(planBusGroups(unsigned, EDITOR_MAPPING, INDEX).kept[0].name, 'Ghost_Plus');
+
+  // With a list, a blank id plus a name the list carries becomes a member.
+  const known = planBusGroups('BusID,Name,Grouping\n4101,,G\n,SYNFLATS,G\n', EDITOR_MAPPING, INDEX);
+  assert.deepEqual(known.members.get('G'), [4101, 4103]);
+  // A row with an id ignores its Name cell.
+  const idWins = planBusGroups('BusID,Name,Grouping\n4101,SYNFLATS,G\n', EDITOR_MAPPING, INDEX);
+  assert.deepEqual(idWins.members.get('G'), [4101]);
+  ok('a blank id reads by name through the list; an id ignores its Name cell');
+
+  // A mixed-case name still reads through the list's case-blind lookup.
+  const lower = planBusGroups('BusID,Name,Grouping\n4101,,G\n,SynFlats,G\n', EDITOR_MAPPING, INDEX);
+  assert.deepEqual(lower.members.get('G'), [4101, 4103]);
+
+  // A blank id of spaces is blank.
+  const spaces = planBusGroups(
+    'BusID,Name,Grouping\n4101,,G\n   ,SYNFLATS,G\n',
+    EDITOR_MAPPING,
+    INDEX,
+  );
+  assert.deepEqual(spaces.members.get('G'), [4101, 4103]);
+
+  // A hand-made file is not the editor's: its blank id stays a refused row,
+  // never a kept group row read from a spreadsheet's Name cell.
+  const hand = planBusGroups(
+    'Bus Number,Name,Zone\n4101,,Z1\n,SYNFLATS,Z1\n,Total,Z1\n',
+    { key: { by: 'id', idColumn: 'Bus Number' }, groupColumn: 'Zone' },
+    INDEX,
+  );
+  assert.deepEqual(hand.members.get('Z1'), [4101]);
+  assert.deepEqual(hand.kept, []);
+  assert.equal(hand.refusals[0].rows, 2);
+  assert.match(hand.refusals[0].reason, /blank bus number cell/);
+  ok("only the editor's own header reads a blank id by name; a hand file refuses and counts it");
+
+  const blank = planBusGroups('BusID,Name,Grouping\n4101,,G\n,,G\n', EDITOR_MAPPING, INDEX);
+  assert.equal(blank.refusals.length, 1);
+  assert.equal(blank.refusals[0].rows, 1);
+  ok('a row with a blank id and a blank Name is refused and counted');
 }
 
 console.log(`\n${checks} checks passed.`);

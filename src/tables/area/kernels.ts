@@ -97,6 +97,9 @@ export function buildSeries(
    * the caller -- which resolved the table out of the `CaseStore` -- is the
    * only thing that can say whose data this is. Nothing branches on it. */
   caseLabel = 'this case',
+  /** Each area's factor in a group, by name; absent means +1 for all. Only
+   * an authored group passes it. */
+  signs?: ReadonlyMap<string, 1 | -1>,
 ): SeriesResult {
   const rule = ruleFor(metric);
   if (!rule) {
@@ -119,6 +122,21 @@ export function buildSeries(
     return refuse(`${caseLabel} has no data for "${metric}" in the selected area(s).`, rule);
   }
 
+  const factors = areaIndices.map((index) => signs?.get(data.areas[index]) ?? 1);
+  const signed = factors.includes(-1);
+
+  // Before the one-area shortcut, which would otherwise return a lone
+  // subtracted area's plane without ever reaching a rule.
+  if (rule.series !== 'SUM' && signed) {
+    const why = rule.weight
+      ? `a mean weighted by a negative ${rule.weight}`
+      : 'a mean of a difference';
+    return refuse(
+      `"${metric}" is a mean, and this group subtracts an area: ${why} is not a ${rule.unit}.`,
+      rule,
+    );
+  }
+
   const warnings: string[] = [];
 
   // A single area needs no aggregation at all: the stored plane IS the
@@ -127,7 +145,12 @@ export function buildSeries(
   // weight happens to be zero.
   if (areaIndices.length === 1) {
     const start = planeStart(data, areaIndices[0], metricIndex);
-    out.set(data.cube.subarray(start, start + planeLength(data)));
+    const plane = data.cube.subarray(start, start + planeLength(data));
+    if (signed) {
+      for (let hour = 0; hour < plane.length; hour++) out[hour] = -plane[hour];
+    } else {
+      out.set(plane);
+    }
     return { values: out, rule, warnings };
   }
 
@@ -139,7 +162,14 @@ export function buildSeries(
   }
 
   if (rule.series === 'SUM' || rule.series === 'MEAN') {
-    combineAreas(data, areaIndices, metricIndex, out, rule.series === 'MEAN');
+    combineAreas(
+      data,
+      areaIndices,
+      metricIndex,
+      out,
+      rule.series === 'MEAN',
+      signed ? factors : undefined,
+    );
     return { values: out, rule, warnings };
   }
 
@@ -218,9 +248,25 @@ function combineAreas(
   metricIndex: number,
   out: Float32Array,
   divide: boolean,
+  factors?: readonly (1 | -1)[],
 ): void {
   const { cube } = data;
   const hours = planeLength(data);
+  if (factors) {
+    const sign = Float64Array.from(factors);
+    for (let hour = 0; hour < hours; hour++) {
+      let total = 0;
+      let seen = 0;
+      for (let a = 0; a < areaIndices.length; a++) {
+        const value = cube[planeStart(data, areaIndices[a], metricIndex) + hour];
+        if (Number.isNaN(value)) continue;
+        total += value * sign[a];
+        seen++;
+      }
+      out[hour] = seen === 0 ? NaN : divide ? total / seen : total;
+    }
+    return;
+  }
   for (let hour = 0; hour < hours; hour++) {
     let total = 0;
     let seen = 0;

@@ -21,7 +21,10 @@
 
 import { isCalculationRef } from '../calc/ids';
 import type { BrowseRowRef } from '../ui/browse-model';
-import { pinnedConstraint, rowSubject, type CaseNames } from '../ui/browse-model';
+import { rowSubject, type CaseNames } from '../ui/browse-model';
+import type { Filters } from '../model/types';
+import { pinFilters } from './draw';
+import type { PinMembers } from './pin-members';
 import type { CaseSeries } from '../ui/charts';
 import { RANGE_LABEL } from '../series/range';
 import type { SeriesFacets } from '../series/label';
@@ -62,6 +65,12 @@ export interface HourlyExportHost {
   spanOfRow(ref: BrowseRowRef): YearSpan;
   /** Case names, for a frozen filter chosen in another Case. */
   readonly caseNames: CaseNames;
+  /** The hours the file is written over, which a pin's constraint is
+   * compared with. */
+  readonly filters: Filters;
+  /** The members a narrowed group pin draws (`DrawContext`'s own), for the
+   * descriptor of a row whose table is gone. */
+  narrowedMembers(ref: BrowseRowRef): PinMembers | undefined;
   /** The busy line: input is refused while it is set. */
   progress(message: string): void;
   /** Let the progress paint. */
@@ -89,7 +98,7 @@ export async function exportHourly(
   const entries: HourlyEntry[] = [];
   for (let start = 0; start < refs.length; start += CHUNK) {
     for (const ref of refs.slice(start, start + CHUNK)) {
-      const entry = entryOf(ref, host.resolve(ref), host.caseLabel, host.caseNames);
+      const entry = entryOf(ref, host.resolve(ref), host);
       entries.push({ ...entry, span: host.spanOfRow(ref) });
     }
     host.progress(`Resolving series ${entries.length.toLocaleString()} of ${total}…`);
@@ -161,8 +170,7 @@ const GONE_CALCULATION = 'its Calculation was deleted';
 function entryOf(
   ref: BrowseRowRef,
   series: CaseSeries | null,
-  caseLabelOf: (caseId: string) => string,
-  caseNames: CaseNames,
+  host: HourlyExportHost,
 ): Omit<HourlyEntry, 'span'> {
   const ratio = ref.perUnit === true;
   if (series?.facets) {
@@ -174,18 +182,21 @@ function entryOf(
     };
   }
   return {
-    facets: facetsOfRef(ref, caseLabelOf, caseNames),
+    facets: facetsOfRef(ref, host),
     refusal: series?.refusal ?? (isCalculationRef(ref) ? GONE_CALCULATION : GONE),
     warnings: [],
     ratio,
   };
 }
 
-function facetsOfRef(
-  ref: BrowseRowRef,
-  caseLabelOf: (caseId: string) => string,
-  caseNames: CaseNames,
-): SeriesFacets {
+function facetsOfRef(ref: BrowseRowRef, host: HourlyExportHost): SeriesFacets {
+  const caseLabelOf = host.caseLabel;
+  const filters = pinFilters(
+    ref,
+    ref.groupBy !== undefined && ref.filterContext?.length ? host.narrowedMembers(ref) : undefined,
+    host.caseNames,
+    host.filters,
+  );
   return {
     // A Calculation has no Case, and the Case labels answer for a gone one.
     caseLabel: isCalculationRef(ref) ? '' : caseLabelOf(ref.caseId),
@@ -195,13 +206,6 @@ function facetsOfRef(
     subject: rowSubject(ref, caseLabelOf),
     ...(ref.groupBy ? { groupBy: ref.groupBy } : {}),
     ...(ref.perUnit ? { range: RANGE_LABEL } : {}),
-    ...(ref.filterContext && ref.filterContext.length > 0
-      ? {
-          filters: ref.filterContext.map((entry) => ({
-            label: entry.label,
-            constraint: pinnedConstraint(entry, ref, caseNames),
-          })),
-        }
-      : {}),
+    ...(filters ? { filters } : {}),
   };
 }

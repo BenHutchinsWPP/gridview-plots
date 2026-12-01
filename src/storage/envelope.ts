@@ -24,6 +24,7 @@
 
 import type { SessionReference } from '../session/reference';
 import type { SavedGeneratorGroups } from '../tables/generator/groups';
+import { groupingsTextSubtracts } from '../tables/area/groupings';
 import type { SavedBusGroups } from '../tables/bus/groups';
 import type { SavedInterfaceGroups } from '../tables/interface/groups';
 import { serializeLookup } from '../lookups/envelope';
@@ -46,6 +47,13 @@ import { savePins, type SavedPin, type SelectionEntry } from '../ui/browse-model
  * `firstYear`/`numYears` beside `year` and holds `numYears` × 8,784 hours
  * per plane. */
 export const BUNDLE_VERSION = 4;
+/** Written in place of `BUNDLE_VERSION` when an Area, Generator or Bus group
+ * subtracts a member, and otherwise the same envelope. A build before the
+ * member factor reads a subtracted member as added, a plausible wrong sum,
+ * and refuses any version above its own; so only a bundle that subtracts
+ * pays for the bump, and every other bundle stays readable by it. Interface
+ * directions are older than the factor and need none. */
+export const SUBTRACTING_VERSION = 5;
 /** The same envelope with each plane 8,760 hours, Feb 29 dropped. Read, never
  * written: a table entry without `numYears` is put on the slot by
  * `savedHoursOnSlot` (src/model/calendar.ts). */
@@ -343,7 +351,17 @@ export function buildManifest(
     });
   }
 
-  const manifest: ManifestV3 = { version: BUNDLE_VERSION, cases: manifestCases };
+  const subtracts =
+    (groupings !== null && groupingsTextSubtracts(groupings)) ||
+    [generatorGroups, busGroups].some(
+      (saved) =>
+        (saved?.reversed?.some(([, keys]) => keys.length > 0) ?? false) ||
+        (saved?.unresolved?.some((row) => row.direction === 'reversed') ?? false),
+    );
+  const manifest: ManifestV3 = {
+    version: subtracts ? SUBTRACTING_VERSION : BUNDLE_VERSION,
+    cases: manifestCases,
+  };
   if (groupings !== null) manifest.groupings = groupings;
   if (lookups.size > 0) {
     // Typed-array columns use the `@bytes` tag. `byName` and `index` are Maps
@@ -420,17 +438,22 @@ export function casesFromManifest(
   manifest: ManifestV3,
   cubes: readonly ArrayBuffer[],
 ): { cases: RestoredCase[]; warnings: string[] } {
-  if (manifest.version > BUNDLE_VERSION) {
+  if (manifest.version > SUBTRACTING_VERSION) {
     throw new Error(
-      `Saved bundle is version ${manifest.version}; this build reads version ` +
-        `${BUNDLE_VERSION}. Upgrade the app to open it.`,
+      `Saved bundle is version ${manifest.version}; this build reads up to version ` +
+        `${SUBTRACTING_VERSION}. Upgrade the app to open it.`,
     );
   }
-  if (manifest.version !== BUNDLE_VERSION && manifest.version !== PRE_SLOT_VERSION) {
+  if (
+    manifest.version !== BUNDLE_VERSION &&
+    manifest.version !== SUBTRACTING_VERSION &&
+    manifest.version !== PRE_SLOT_VERSION
+  ) {
     // v1/v2 manifests are migrated before reaching here, so any other
     // version is one this build does not know: refuse it by name.
     throw new Error(
-      `Saved bundle is version ${manifest.version}; this build reads version ${BUNDLE_VERSION}.`,
+      `Saved bundle is version ${manifest.version}; this build reads versions ` +
+        `${PRE_SLOT_VERSION} to ${SUBTRACTING_VERSION}.`,
     );
   }
 

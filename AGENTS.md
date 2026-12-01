@@ -176,10 +176,24 @@ on a nine-year file.
 - **Interface has no attribute group-by, ever.** Two paths across one
   corridor double-count and opposite directions cancel. Only an authored group
   combines.
-- **An interface group member carries a direction** (`forward`/`reversed`,
-  × −1), owned by the group. It applies to every quantity the group sums,
-  including non-flows; `isDirectional` is what the UI consults to say so. Do
-  not silently drop the sign for a non-flow quantity.
+- **Every group member carries a factor, +1 or −1, owned by the group**
+  (`forward`/`reversed`, `src/lookups/direction.ts`). It applies to every
+  quantity the group sums; Interface's `isDirectional` is what its UI
+  consults to say a non-flow was subtracted. The factor is always read
+  from the map at draw and never stored in a pin, so no sign is in a pin
+  or a row id: a frozen pin takes the sign the map holds now. A one-member
+  group applies its sign too. Asserted by `tests/test_kernels_area.mjs`,
+  `tests/test_series.mjs`, `tests/test_interface_groups.mjs` and
+  `tests/test_kernels_interface.mjs`.
+- **A mean has no subtracted member.** Area Groups withholds a weighted
+  mean while any Area group subtracts an area, and says why; an Area line
+  of a mean over a group with a −1 member is refused. Asserted by
+  `tests/test_browse.mjs` and `tests/test_kernels_area.mjs`.
+- **A Generator group's caps take its members' factors**: a −1 unit adds
+  −MIN above and −MAX below, as a reversed interface member's limits do,
+  from the loaded GeneratorList at each draw. Summed caps ≤ 0 give no
+  "% of range", with the reason, never the peak. Asserted by
+  `tests/test_series.mjs` and `tests/test_browse.mjs`.
 - **A boundary's limits are its members' summed in its directions**
   (`summedLimits`): a reversed member adds −MIN above and −MAX below, and any
   member without a limit that hour leaves the group without one. It is a best
@@ -226,6 +240,25 @@ every plane, never padding the end, which would put every hour after Feb 28
 a day off. v3 is read, never written. Asserted by
 `tests/test_storage.mjs`.
 
+**A group map that subtracts nothing is written as before, byte for
+byte**, in a bundle and in an editor's Save CSV. The one exception is a
+Bus map with kept name rows (names no BusList resolves to one bus): its
+Save CSV becomes `BusID,Name,Grouping` (plus `Sign`), each kept row with a
+blank `BusID`, which reads back by name. A −1 member is
+inline: Area's `groupings` gains a `Sign` column (`added`/`subtracted`),
+and Generator and Bus groups a `reversed` list of `[group, keys]` beside
+`members`. The editors' `Sign` column is written only when a member,
+kept rows included, is −1, and is never `Direction`, which routes a
+dropped file to Interface. All of it is wire format. **A bundle in which
+an Area, Generator or Bus group subtracts a member (a kept row included) is
+version 5** (`SUBTRACTING_VERSION`), every other bundle 4: a build before
+the factor would add that member, and it refuses a version above its own
+instead. An editor's Save CSV has no version, so such a build reads its
+`Sign` column as nothing and adds the member; that is accepted, not fixed.
+Asserted by `tests/test_area_groupings.mjs`, `tests/test_storage.mjs`,
+`tests/test_membership_model.mjs`, `tests/test_generator_groups.mjs`,
+`tests/test_bus_groups.mjs` and `tests/test_detect.mjs`.
+
 **Anything a bundle saves against a Case names it by its index in the
 manifest's `cases`, never by a Case id.** Restore mints fresh ids, so id-keyed
 entries need a remap on every restore path. A pin's row id is rebuilt at
@@ -243,6 +276,12 @@ A filter context entry's `chosenOn` is wire format too: it is what keeps a
 switched group pin from reading its "Max ≥ 500" as a fact about the new
 variable. Its `case` holds the Case's NAME, not its id, so it needs no remap
 on restore; do not "fix" it to an id.
+So are its `filter`, a `ColumnFilter` as the tab held it (`null` when it
+could not be stored), `chosenOn.perUnit`, and `chosenOn.hours`, the rail's
+hour filter when the pin froze (`years`, `dates` as `[start, end]` slot-day
+runs, `hoursOfDay`, `daysOfWeek`, `seasons`, `tou`, each only when set;
+absent is every hour); an entry without a `filter`, from an older build,
+draws the whole live bucket and says so.
 The Contents inventory's session-input keys (`limits (shared)`,
 `groups:<kind>`, the lookup variants) are wire format as well. A restore
 replaces a session row only when the bundle carried that input and it was
@@ -287,9 +326,26 @@ by `tests/test_hourly_csv.mjs` and `tests/test_time_span.mjs`.
   (`headerSignature` in `src/ui/browse-model.ts`). A variable change moves no
   column keys, so a missing field leaves a stale header. Asserted by
   `tests/test_browse.mjs`.
-- **A pin's label states only what the pin froze.** An unfiltered group row
-  redraws from live membership under the same row id, so its label names no
-  member or direction count (`groupRowLabel` in `src/ui/browse-model.ts`).
+- **A narrowed group pin is the live bucket narrowed by its frozen
+  filters.** Only a bucket of an entity tab's group-by narrows (an
+  attribute or the Case); an authored group's row never freezes members.
+  Each filter is saved as data (`filter`) with what it was chosen on
+  (`chosenOn`, its Case NAME, variable, unit and "% of range"), and
+  membership is re-derived from the bucket's current members, each
+  filter tested where it was chosen; a Case-column filter is never
+  re-applied. Each is tested over the hours shown when it was pinned
+  (`chosenOn.hours`), never the rail's current hours. A new list or table
+  moves the pin; moving the tab's filter or the hour filter does not.
+  Such a pin's row id carries its filters (`f=`), never its
+  members, so the same filters pinned twice are one pin and different
+  filters never merge. The stored `members` are drawn only when a filter
+  cannot be tested (its Case, variable or column is gone, or the saved
+  filter is unreadable), which the filter's text says; a pin saved
+  without its filters draws the whole bucket and says so. A pin's label
+  states only what the pin froze: a group's name, never a member or
+  direction count (`groupRowLabel`). Asserted by
+  `tests/test_pin_members.mjs`, `tests/test_draw.mjs`,
+  `tests/test_browse.mjs` and `tests/test_storage.mjs`.
 - **A Selected-tab switch never goes partway.** The tab's "Switch all" row
   (a control above Case, Variable and Unit) moves every pin at once, and each
   row's own controls move that pin alone. A control offers only what every

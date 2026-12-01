@@ -93,6 +93,12 @@ lsof -ti:5199 -sTCP:LISTEN | xargs -r kill
   drives the shared membership editor for any kind. It confirms with the
   modal's primary button, which reads "Apply groupings" for Area and
   "Apply groups" for the others.
+- **Group marks:** every kind's editor marks a member with `.groups-mark`
+  (`Added`/`Subtracted`; Interface says forward/reversed).
+  `markMember(modal, name)` flips one, `memberMarks(modal)` reads them, and
+  `dropMembership(page, path, { entity, direction, noDirection })` answers the
+  kind pane. `example-group-factor.mjs` also restores a bundle recorded by an
+  older build (`$GV_WORK/old`) and requires its rows and CSVs to read unchanged.
 - **Stacks:** `stackedSlot(page, n)` puts slot `n` on the stacked chart
   and returns its refusal text, or null when it drew. Use slot 1: slots 3
   and 4 are below the fold in the screenshot. A stack refuses mixed units

@@ -218,21 +218,32 @@ export class MembershipModel {
    * `cells` returns the WHOLE row, so a kind decides column order and content
    * (a generator's ids sit beside the name). `extra` rows are written last:
    * rows the file must keep that are not editable membership.
+   *
+   * `header`, `cells` and `extra` are told whether the mark column is
+   * written (`signed`), so all three agree. Without `options` it always is;
+   * with `optional` it is written only when a marked pair exists here or
+   * `extraSigned` says a kept row outside the model is marked, so a file that
+   * marks nothing is the file an unmarked build wrote.
    */
   toCsv(
-    header: string,
-    cells: (name: string, group: string, marked: boolean) => readonly string[] = (name, group) => [
+    header: string | ((signed: boolean) => string),
+    cells: (name: string, group: string, marked: boolean, signed: boolean) => readonly string[] = (
       name,
       group,
-    ],
-    extra: readonly (readonly string[])[] = [],
+    ) => [name, group],
+    extra:
+      readonly (readonly string[])[] | ((signed: boolean) => readonly (readonly string[])[]) = [],
+    options?: { optional: boolean; extraSigned: boolean },
   ): string {
-    const lines = [header];
+    const anySigned = this.markSnapshot().length > 0 || (options?.extraSigned ?? false);
+    const signed = options === undefined || !options.optional || anySigned;
+    const lines = [typeof header === 'string' ? header : header(signed)];
     for (const [group, names] of this.groups) {
       for (const name of names)
-        lines.push(cells(name, group, this.isMarked(group, name)).join(','));
+        lines.push(cells(name, group, this.isMarked(group, name), signed).join(','));
     }
-    for (const row of extra) lines.push(row.join(','));
+    for (const row of typeof extra === 'function' ? extra(signed) : extra)
+      lines.push(row.join(','));
     return lines.join('\n') + '\n';
   }
 }

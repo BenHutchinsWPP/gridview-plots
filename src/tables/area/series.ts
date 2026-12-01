@@ -27,7 +27,7 @@ import {
 } from '../../series/model';
 import type { Filters } from '../../model/types';
 import type { CaseSeries } from '../../ui/charts';
-import { areasIn } from './groupings';
+import { areasIn, coefficientsOfGroup } from './groupings';
 import {
   applyMask,
   buildSeries,
@@ -57,6 +57,7 @@ export function resolveAreaSeries(
   const unit = rule?.unit ?? '';
 
   let areas: string[];
+  let signs: ReadonlyMap<string, 1 | -1> | undefined;
   if ('entity' in spec.subject) {
     areas = [String(spec.subject.entity)];
   } else if (spec.subject.groupBy === CASE_GROUP_BY) {
@@ -68,6 +69,7 @@ export function resolveAreaSeries(
     // pin ticked under a filter or scope outlives both, and re-deriving its
     // membership would draw a different set than the label froze.
     areas = spec.subject.members ? spec.subject.members.map(String) : areasIn(spec.subject.value);
+    signs = coefficientsOfGroup(spec.subject.value, areas);
     if (areas.length === 0) {
       return refusedSeries(
         options,
@@ -94,7 +96,15 @@ export function resolveAreaSeries(
   if (held.weights?.length !== hours) held.weights = new Float32Array(hours);
   const weightsOut = held.weights;
 
-  const built = buildSeries(data, metric, areas, buffers.series, weightsOut, options.tableLabel);
+  const built = buildSeries(
+    data,
+    metric,
+    areas,
+    buffers.series,
+    weightsOut,
+    options.tableLabel,
+    signs,
+  );
   if (built.values === null) {
     const refused = refusedSeries(options, metric, built.refusal ?? '', buffers, unit);
     return { ...refused, metric, warnings: built.warnings };

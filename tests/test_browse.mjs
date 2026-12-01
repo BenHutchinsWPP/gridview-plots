@@ -1770,6 +1770,7 @@ const interfaceTableIn = (data) => ({
       busNames: () => new Map(),
       busKv: () => null,
       interfaceRange: () => ({}),
+      narrowedMembers: () => undefined,
       lines: createSeriesPool(),
     };
     const pinned = [{ ref: before.rows[0], color: '#000', dashed: false }];
@@ -1825,6 +1826,7 @@ const interfaceTableIn = (data) => ({
         busNames: () => new Map([[101, 'B1']]),
         busKv: () => 230,
         interfaceRange: () => ({}),
+        narrowedMembers: () => undefined,
         lines: createSeriesPool(),
       },
       [{ ref: listed, color: '#000', dashed: false }],
@@ -2521,6 +2523,330 @@ const interfaceTableIn = (data) => ({
   assert.deepEqual(said(entityTab(WEIGHTED)), [withheldFromGroups(WEIGHTED)]);
   assert.deepEqual(said(entityTab('Generation (MWh)')), [], 'and only for that metric');
   ok('Area Groups and the Area tab say why a weighted metric is not offered for groups');
+}
+
+{
+  // A group that subtracts an area withholds the weighted mean everywhere a
+  // metric is offered, and says why; the map decides, not any one table.
+  const {
+    combinesAcrossAreas: combines,
+    withheldFromGroups,
+    groupsRefusal,
+  } = await import('../src/tables/area/rules.ts');
+  const WEIGHTED = 'Avg LMP Weighted by Load ($/MWh)';
+  const LOAD = 'Load (MWh)';
+  const names = ['SAMPLE_AREA_1', 'SAMPLE_AREA_2'];
+  const data = areaTable(names, [LOAD, WEIGHTED], (a, m) => (m === 0 ? [1000, 100][a] : 50));
+  const holders = [data];
+  const groupsTab = (variable, extra = {}) =>
+    buildAreaTab({
+      tables: [areaTableIn(data)],
+      variable,
+      areas: null,
+      groupBy: 'Group',
+      isGroupTab: true,
+      ...extra,
+    });
+
+  setGroupings('Name,Grouping\nSAMPLE_AREA_1,Net\nSAMPLE_AREA_2,Net');
+  assert.equal(combines(WEIGHTED, holders), true, 'offered while nothing subtracts');
+  const plain = groupsTab(LOAD);
+  assert.equal(plain.rows[0].label, 'Net');
+
+  setGroupings('Name,Grouping,Sign\nSAMPLE_AREA_1,Net,added\nSAMPLE_AREA_2,Net,subtracted');
+  const sentence =
+    `Area Groups does not offer "${WEIGHTED}": a group subtracts an area, and a mean ` +
+    'weighted by a negative Load (MWh) is not a $/MWh.';
+  assert.equal(combines(WEIGHTED, holders), false, 'withheld once any group subtracts');
+  assert.equal(combines(LOAD, holders), true, 'a sum is still offered');
+  assert.equal(withheldFromGroups(WEIGHTED), sentence);
+  assert.equal(groupsRefusal(WEIGHTED), sentence, 'the entity tab toggle says the same');
+  const tab = groupsTab(LOAD, { withheld: [WEIGHTED] });
+  assert.deepEqual(
+    tab.notes.filter((note) => note.startsWith('Area Groups does not offer')),
+    [sentence],
+  );
+  assert.equal(tab.rows[0].label, 'Net', 'a group row label is the group name, as before');
+  const net = tab.columns.find((entry) => entry.key === 'stat.max').value(0);
+  assert.equal(net, 900, 'the row sums its members with their factors');
+
+  const live = withRowId({
+    kind: 'area',
+    caseId: 'c1',
+    slotKey: 'area',
+    entity: 'Net',
+    variable: LOAD,
+    unit: 'MWh',
+    axisIndex: -1,
+    groupBy: 'Group',
+    groupValue: 'Net',
+  });
+  const kinds = {
+    area: areaRetarget([{ caseId: 'c1', slotKey: 'area', data }], (variable, table) =>
+      combines(variable, [table]),
+    ),
+  };
+  assert.ok(
+    !variableSwitch([live], kinds).variables.includes(WEIGHTED),
+    'the Selected tab does not offer the weighted mean to a group that subtracts',
+  );
+
+  // The Case bucket is the table's own axis: a group's subtraction does not
+  // reach it, so its pin still switches Case and lands on the weighted mean.
+  const { retargetOf: wiredRetarget } = await import('../src/app/browse-wiring.ts');
+  const { CASE_COLUMN_KEY } = await import('../src/ui/browse-model.ts');
+  const second = areaTable(names, [LOAD, WEIGHTED], () => 1);
+  const wired = {
+    area: wiredRetarget(
+      'area',
+      [
+        { caseId: 'c1', slotKey: 'area', data },
+        { caseId: 'c2', slotKey: 'area', data: second },
+      ],
+      areaAnswers,
+    ),
+  };
+  const bucket = withRowId({
+    kind: 'area',
+    caseId: 'c1',
+    slotKey: 'area',
+    entity: 'Case 1',
+    variable: WEIGHTED,
+    unit: '$/MWh',
+    axisIndex: -1,
+    groupBy: 'Case',
+    groupValue: 'Case 1',
+  });
+  assert.notEqual(targetOf(wired, bucket, WEIGHTED, 'c2'), null, 'a Case-bucket pin switches Case');
+  assert.notEqual(
+    targetOf(wired, { ...bucket, variable: LOAD }, WEIGHTED),
+    null,
+    'and can be switched onto the weighted mean',
+  );
+  const authored = { ...bucket, groupBy: 'Group', groupValue: 'Net' };
+  assert.equal(targetOf(wired, authored, WEIGHTED, 'c2'), null, 'an authored group is withheld');
+
+  // On the tab the Case bucket is never signed, even where a group shares its name.
+  setGroupings('Name,Grouping,Sign\nSAMPLE_AREA_1,Case 1,added\nSAMPLE_AREA_2,Case 1,subtracted');
+  const byCase = buildAreaTab({
+    tables: [areaTableIn(data)],
+    variable: LOAD,
+    areas: null,
+    groupBy: CASE_COLUMN_KEY,
+  });
+  assert.equal(
+    byCase.columns.find((entry) => entry.key === 'stat.max').value(0),
+    1100,
+    'the Case bucket sums every area at +1',
+  );
+  setGroupings('Name,Grouping\nAREA_AV,Northwest\nAREA_NV,Northwest');
+  ok('a group that subtracts an area withholds the weighted mean wherever a metric is offered');
+}
+
+{
+  // A Groups-tab row sums its members with their factors, on every kind.
+  const { setGeneratorMembership, clearGeneratorGroups } =
+    await import('../src/tables/generator/groups.ts');
+  const { setBusMembership, clearBusGroups } = await import('../src/tables/bus/groups.ts');
+  const maxOf = (tab) => tab.columns.find((entry) => entry.key === 'stat.max').value(0);
+
+  const units = ['SAMPLE_GEN_1', 'SAMPLE_GEN_3'];
+  const genData = generatorTable(units, (index) => [1000, 10][index]);
+  setGeneratorMembership(
+    new Map([['Net', units]]),
+    [],
+    new Map([['Net', new Set(['SAMPLE_GEN_3'])]]),
+  );
+  const genTab = buildGeneratorTab({
+    tables: [table(genData)],
+    list: undefined,
+    areas: null,
+    isGroupTab: true,
+  });
+  assert.equal(maxOf(genTab), 990, 'SAMPLE_GEN_1 less SAMPLE_GEN_3');
+  clearGeneratorGroups();
+
+  const busData = busTable(
+    [90001, 90002],
+    ['SAMPLE_BUS_1', 'SAMPLE_BUS_2'],
+    (index) => [1000, 100][index],
+  );
+  busData.quantity = 'Unserved Load (MWh)';
+  setBusMembership(new Map([['Net', [90001, 90002]]]), [], new Map([['Net', new Set([90002])]]));
+  const busTab = buildBusTab({
+    tables: [{ ...busTableIn(busData), slotKey: 'bus Unserved Load (MWh)' }],
+    list: undefined,
+    areas: null,
+    isGroupTab: true,
+  });
+  assert.equal(maxOf(busTab), 900, '90001 less 90002');
+  clearBusGroups();
+  ok('Generator and Bus Groups rows subtract their -1 members');
+}
+
+{
+  // A netted generator group divides by its netted caps; one with no positive
+  // upper cap has no % of range, on the tab and on the Selected tab's switch.
+  const { setGeneratorMembership, clearGeneratorGroups, GENERATOR_GROUP_BY } =
+    await import('../src/tables/generator/groups.ts');
+  const { generatorAnswers } = await import('../src/tables/generator/ui/retarget.ts');
+  const caps = ['Name', 'Bus ID', 'Area Name', 'FuelType', 'PSSEMaxCap(MW)', 'PSSEMinCap(MW)'];
+  const capList = [
+    `GENERATORLIST${','.repeat(caps.length - 1)}`,
+    caps.join(','),
+    'SAMPLE_GEN_1,101,AREA_AV,Gas,2000,1',
+    'SAMPLE_GEN_2,102,AREA_AV,Gas,2000,1',
+    'SAMPLE_GEN_3,103,AREA_AV,Gas,500,1',
+    'SAMPLE_GEN_4,104,AREA_AV,Gas,100,',
+    'SAMPLE_GEN_5,105,AREA_AV,Oil,100,0',
+    'SAMPLE_GEN_6,106,AREA_AV,Oil,,1',
+  ].join('\n');
+  const list = buildLookup(parseLookupCsv(capList, 'GeneratorList.csv').rows);
+  clearLookups();
+  attachLookup(parseLookupCsv(capList, 'GeneratorList.csv').rows);
+  const units = [1, 2, 3, 4, 5, 6].map((n) => `SAMPLE_GEN_${n}`);
+  const fills = [1000, 100, 10, 5, 7, 3];
+  const data = generatorTable(units, (index) => fills[index]);
+  const members = (...ids) => ids.map((n) => `SAMPLE_GEN_${n}`);
+  setGeneratorMembership(
+    new Map([
+      ['Up', members(1, 2, 3)],
+      ['Down', members(1, 3)],
+      ['Alone', members(1)],
+      ['Plain', members(1, 2, 3)],
+      ['Capless', members(1, 4)],
+      ['Zero', members(5)],
+      ['NoMax', members(1, 6)],
+    ]),
+    [],
+    new Map([
+      ['Up', new Set(members(3))],
+      ['Down', new Set(members(1))],
+      ['Alone', new Set(members(1))],
+      ['Capless', new Set(members(4))],
+      ['Zero', new Set(members(5))],
+      ['NoMax', new Set(members(6))],
+    ]),
+  );
+  const groupTab = (tables) =>
+    buildGeneratorTab({ tables, list, areas: null, isGroupTab: true, perUnit: true });
+  const tab = groupTab([table(data)]);
+  const maxAt = (name) =>
+    tab.columns
+      .find((entry) => entry.key === 'stat.max')
+      .value(tab.rows.findIndex((row) => row.groupValue === name));
+  assert.deepEqual(
+    tab.rows.map((row) => row.groupValue).sort(),
+    ['Capless', 'Down', 'NoMax', 'Plain', 'Up'],
+    'Alone and Zero have no % of range',
+  );
+  const near = (actual, expected, label) =>
+    assert.ok(Math.abs(actual - expected) < 1e-6, `${label}: ${actual} vs ${expected}`);
+  near(maxAt('Up'), 1090 / 3999, 'Up divides by 2000 + 2000 - 1');
+  near(maxAt('Down'), -990 / 1999, 'Down divides by its lower cap, 1 - 2000');
+  near(maxAt('Plain'), 1110 / 4500, 'an all-added group is as before');
+  near(maxAt('Capless'), 995 / 2000, 'a subtracted unit with no min adds nothing above');
+  const sentence = (name, upper) =>
+    `"${name}" has no positive summed cap: its added units' PSSEMaxCap(MW) less its subtracted ` +
+    `units' PSSEMinCap(MW) is ${upper} MW, so it has no % of range.`;
+  assert.ok(tab.notes.includes(sentence('Alone', -1)), tab.notes.join(' | '));
+  assert.ok(tab.notes.includes(sentence('Zero', 0)), 'an upper cap of 0 refuses too');
+  const text = tab.notes.join(' | ');
+  assert.match(text, /2 subtracted units have no PSSEMinCap\(MW\) or no PSSEMaxCap\(MW\)/);
+  assert.match(text, /\(SAMPLE_GEN_4, SAMPLE_GEN_6\).*can read low/);
+  assert.doesNotMatch(text, /over 100%/);
+  const unitless = buildGeneratorTab({
+    tables: [table(data)],
+    list,
+    areas: null,
+    isGroupTab: true,
+  });
+  assert.ok(
+    unitless.rows.some((row) => row.groupValue === 'Alone'),
+    'in MW the row stays',
+  );
+
+  // A refused row leaves nothing in the capless note.
+  setGeneratorMembership(
+    new Map([['Refused', members(1, 6)]]),
+    [],
+    new Map([['Refused', new Set(members(1, 6))]]),
+  );
+  const refusedOnly = groupTab([table(data)]);
+  assert.equal(refusedOnly.rows.length, 0);
+  assert.ok(refusedOnly.notes.some((note) => note.startsWith('"Refused" has no positive')));
+  assert.doesNotMatch(refusedOnly.notes.join(' | '), /SAMPLE_GEN_6|subtracted units? ha/);
+
+  // On several Cases the note names the Case that refused.
+  setGeneratorMembership(
+    new Map([['Alone', members(1)]]),
+    [],
+    new Map([['Alone', new Set(members(1))]]),
+  );
+  const second = { ...table(data), caseId: 'c2', caseName: 'Case 2', caseLabel: 'Case 2' };
+  const twoCases = groupTab([table(data), second]);
+  assert.ok(
+    twoCases.notes.includes(`Case 1: ${sentence('Alone', -1)}`),
+    twoCases.notes.join(' | '),
+  );
+  assert.ok(twoCases.notes.includes(`Case 2: ${sentence('Alone', -1)}`));
+  setGeneratorMembership(
+    new Map([
+      ['Up', members(1, 2, 3)],
+      ['Alone', members(1)],
+    ]),
+    [],
+    new Map([
+      ['Up', new Set(members(3))],
+      ['Alone', new Set(members(1))],
+    ]),
+  );
+
+  const pin = (groupValue, extra = {}) =>
+    withRowId({
+      kind: 'generator',
+      caseId: 'c1',
+      slotKey: 'g Gen',
+      entity: groupValue,
+      variable: 'Generation (MWh)',
+      unit: 'MWh',
+      axisIndex: -1,
+      groupBy: GENERATOR_GROUP_BY,
+      groupValue,
+      ...extra,
+    });
+  const pinData = (flags) => ({
+    generators: units,
+    presence: Uint8Array.from(flags),
+    quantity: 'Generation (MWh)',
+  });
+  const everyUnit = pinData([1, 1, 1, 1, 1, 1]);
+  assert.equal(generatorAnswers.percentRefusal(pin('Alone'), everyUnit), sentence('Alone', -1));
+  assert.equal(generatorAnswers.percentRefusal(pin('Up'), everyUnit), undefined);
+  assert.equal(
+    generatorAnswers.percentRefusal(pin('Up', { members: members(3) }), everyUnit),
+    sentence('Up', -1),
+    'a frozen member set is what the line would sum',
+  );
+  assert.equal(
+    generatorAnswers.percentRefusal(pin('Up'), pinData([0, 0, 1, 1, 1, 1])),
+    sentence('Up', -1),
+    'units with no data in the target table are not summed',
+  );
+  const kinds = {
+    generator: {
+      ...generatorAnswers,
+      combines: () => true,
+      rows: [{ caseId: 'c1', slotKey: 'g Gen', data: everyUnit }],
+    },
+  };
+  const blocked = percentSwitch([pin('Alone')], kinds);
+  assert.equal(blocked.next, true);
+  assert.match(blocked.refusal, /Alone.*has no positive summed cap/);
+  assert.equal(percentSwitch([pin('Up')], kinds).refusal, undefined);
+  clearGeneratorGroups();
+  clearLookups();
+  ok('a netted generator group divides by its netted caps and refuses a non-positive upper cap');
 }
 
 {
@@ -3267,7 +3593,12 @@ const interfaceTableIn = (data) => ({
   assert.deepEqual(wrapped.consumedFilters, new Set(['list.Area Name']));
   for (const row of wrapped.rows) {
     assert.deepEqual(row.filterContext, [
-      { key: 'list.Area Name', label: 'Area Name', constraint: 'contains AREA_AV' },
+      {
+        key: 'list.Area Name',
+        label: 'Area Name',
+        constraint: 'contains AREA_AV',
+        filter: { kind: 'text', text: 'AREA_AV' },
+      },
     ]);
   }
   ok(
@@ -3284,7 +3615,12 @@ const interfaceTableIn = (data) => ({
   );
   assert.equal(regrouped.rows[0].filterContext, undefined);
   assert.deepEqual(wrapped.rows[0].filterContext, [
-    { key: 'list.Area Name', label: 'Area Name', constraint: 'contains AREA_AV' },
+    {
+      key: 'list.Area Name',
+      label: 'Area Name',
+      constraint: 'contains AREA_AV',
+      filter: { kind: 'text', text: 'AREA_AV' },
+    },
   ]);
   ok('a ticked row keeps the context it was built under even after the filters clear');
 }
@@ -5445,6 +5781,230 @@ console.log(`\n${checks} checks passed.`);
   ]);
   assert.deepEqual(restored.ref.filterContext, inB.ref.filterContext);
   ok('the Selected tab moves every pin to a Case every pin can take, and back');
+
+  // A NARROWED PIN'S FILTERS ARE DATA. A grouped build freezes each filter
+  // it consumed as the tab held it, stamped per row with the Case, variable,
+  // unit, "% of range" and hours it was chosen on, and keys the row on those
+  // filters (`f=`), never on the members they kept.
+  {
+    const EVERY = {
+      years: null,
+      dates: null,
+      hoursOfDay: null,
+      daysOfWeek: null,
+      seasons: null,
+      tou: null,
+    };
+    const JULY = { ...EVERY, dates: [{ start: 182, end: 212 }] };
+    const filtersOf = (entries) => new Map(Object.entries(entries));
+    const MAX_500 = { kind: 'range', min: 500, max: null };
+    const tabFilters = {
+      'stat.max': MAX_500,
+      'stat.n': { kind: 'range', min: 1, max: null },
+      case: { kind: 'values', values: ['Base', 'Alt (renamed)'] },
+      'list.Zone': { kind: 'text', text: ' North ' },
+    };
+    const column = (key, kind, value) => ({ key, label: key, kind, computed: false, value });
+    const base = {
+      id: 'area',
+      label: 'Area',
+      notes: [],
+      rows: ['a', 'b'].flatMap((caseId) => [area(caseId, 'AREA_AV'), area(caseId, 'AREA_NV')]),
+      columns: [
+        column('stat.max', 'number', () => 600),
+        column('stat.n', 'number', () => 744),
+        column('case', 'text', (row) => (row < 2 ? 'Base' : 'Alt (renamed)')),
+        column('list.Zone', 'text', () => 'North'),
+      ],
+    };
+    const group = (caseId, members) =>
+      area(caseId, 'Northwest', {
+        label: `Northwest (${members.length} areas)`,
+        axisIndex: -1,
+        groupBy: 'Group',
+        groupValue: 'Northwest',
+        members,
+      });
+    const freeze = (rows, filters = tabFilters, shown = JULY) =>
+      carryFilterContext(
+        { id: 'area', label: 'Area', notes: [], columns: [], rows },
+        base,
+        { sort: null, filters: filtersOf(filters) },
+        shown,
+        names,
+      ).rows;
+
+    const [inA, inB, byCase] = freeze([
+      group('a', ['AREA_AV', 'AREA_NV']),
+      group('b', ['AREA_AV']),
+      area('a', 'Base', {
+        label: 'Base (2 areas)',
+        axisIndex: -1,
+        groupBy: CASE_GROUP_BY,
+        groupValue: 'Base',
+        members: ['AREA_AV', 'AREA_NV'],
+      }),
+    ]);
+    const julyHours = { dates: [[182, 212]] };
+    const byKey = (ref) => new Map(ref.filterContext.map((entry) => [entry.key, entry]));
+    for (const [key, filter] of Object.entries(tabFilters)) {
+      assert.deepEqual(byKey(inA).get(key).filter, filter, `${key} is kept as the tab held it`);
+    }
+    assert.deepEqual(byKey(inA).get('stat.max').chosenOn, {
+      variable: LOAD,
+      unit: 'MWh',
+      case: 'Base',
+      hours: julyHours,
+    });
+    assert.deepEqual(byKey(inB).get('stat.max').chosenOn.case, 'Alt', 'each row its own Case');
+    assert.deepEqual(byKey(inA).get('stat.n').chosenOn, byKey(inA).get('stat.max').chosenOn);
+    assert.equal(byKey(inA).get('case').chosenOn, undefined, 'the Case column is not stamped');
+    assert.equal(byKey(inA).get('list.Zone').chosenOn, undefined, 'nor a list attribute');
+    ok('a frozen filter is kept as data and stamped per row with its Case, the Hours included');
+
+    assert.equal(inA.label, 'Northwest', 'a narrowed bucket label has no count');
+    assert.equal(byCase.label, 'Base (2 areas)', 'a by-Case bucket is read through rowSubject');
+    assert.match(inA.id, /\| f=/);
+    assert.doesNotMatch(inA.id, /m=/);
+    assert.equal(inA.id, rowIdOf(inA));
+    const nulled = { ...inA, filterContext: [{ ...inA.filterContext[0], filter: null }] };
+    assert.match(rowIdOf(nulled), /\| m=/, 'a filter that cannot be read keeps the members');
+    const older = {
+      ...inA,
+      filterContext: inA.filterContext.map(({ key, label, constraint }) => ({
+        key,
+        label,
+        constraint,
+      })),
+    };
+    assert.equal(
+      rowIdOf(older),
+      rowIdOf({ ...inA, members: undefined, filterContext: undefined }),
+      'a pin saved without its filters is the live bucket row',
+    );
+    ok(
+      'a narrowed row is keyed on its filters (f=), a broken one on its members, an older one on neither',
+    );
+
+    // The same filters with other members: one pin, so the tab row after a
+    // list change is ticked. Other filters with the same members: two.
+    const [later] = freeze([group('a', ['AREA_AV'])]);
+    assert.equal(later.id, inA.id);
+    const selection = createSelection();
+    selection.pin(inA);
+    assert.ok(selection.isPinned(later.id), 'the tab row under the same filter is ticked');
+    const [other] = freeze([group('a', ['AREA_AV', 'AREA_NV'])], {
+      ...tabFilters,
+      'stat.max': { kind: 'range', min: 400, max: null },
+    });
+    assert.notEqual(other.id, inA.id, 'different filters never merge');
+    const [allHours] = freeze([group('a', ['AREA_AV', 'AREA_NV'])], tabFilters, EVERY);
+    assert.notEqual(allHours.id, inA.id, 'the same filter over other hours is another pin');
+    assert.equal(
+      byKey(allHours).get('stat.max').chosenOn.hours,
+      undefined,
+      'every hour writes none',
+    );
+    const years = (list) => ({
+      ...inA,
+      filterContext: inA.filterContext.map((entry) =>
+        entry.chosenOn
+          ? { ...entry, chosenOn: { ...entry.chosenOn, hours: { years: list } } }
+          : entry,
+      ),
+    });
+    assert.equal(rowIdOf(years([2036, 2035])), rowIdOf(years([2035, 2036])));
+    const ticks = (values) => ({
+      ...inA,
+      filterContext: inA.filterContext.map((entry) =>
+        entry.key === 'case' ? { ...entry, filter: { kind: 'values', values } } : entry,
+      ),
+    });
+    assert.equal(rowIdOf(ticks(['Alt (renamed)', 'Base', 'Base'])), inA.id, 'ticks are a set');
+    ok(
+      'the same filters and hours are one id whatever the members; other filters or hours are two',
+    );
+
+    // The hours it was chosen over are named only when other hours are shown.
+    const max = byKey(inA).get('stat.max');
+    assert.equal(pinnedConstraint(max, inA, names), '≥ 500');
+    assert.equal(pinnedConstraint(max, inA, names, JULY), '≥ 500');
+    assert.equal(
+      pinnedConstraint(max, inA, names, EVERY),
+      `≥ 500 (chosen over ${filtersLabel(JULY)})`,
+    );
+    assert.equal(
+      pinnedConstraint(byKey(allHours).get('stat.max'), allHours, names, JULY),
+      '≥ 500 (chosen over all hours)',
+    );
+    // A stamp an older build wrote at a switch has no filter beside it and
+    // no hours: nothing is said about the hours it was chosen over.
+    const olderStamp = {
+      key: 'stat.max',
+      label: 'Max',
+      constraint: '≥ 500',
+      chosenOn: { variable: GEN, unit: 'MWh' },
+    };
+    assert.equal(
+      pinnedConstraint(olderStamp, inA, names, JULY),
+      '≥ 500 (chosen on Generation (MWh))',
+    );
+    ok('a frozen filter names the hours it was chosen over when they are not the ones shown');
+
+    // Every field of a stamp, the entry order and a filter's spacing are in
+    // the id exactly as far as they change what the pin draws.
+    const restamp = (field, value) => ({
+      ...inA,
+      filterContext: inA.filterContext.map((entry) =>
+        entry.chosenOn ? { ...entry, chosenOn: { ...entry.chosenOn, [field]: value } } : entry,
+      ),
+    });
+    for (const [field, value] of [
+      ['case', 'Alt'],
+      ['variable', GEN],
+      ['perUnit', true],
+    ]) {
+      assert.notEqual(rowIdOf(restamp(field, value)), inA.id, `chosen on another ${field}`);
+    }
+    assert.equal(
+      rowIdOf({ ...inA, filterContext: [...inA.filterContext].reverse() }),
+      inA.id,
+      'the same filters in another order',
+    );
+    const spaced = (text) => ({
+      ...inA,
+      filterContext: inA.filterContext.map((entry) =>
+        entry.key === 'list.Zone' ? { ...entry, filter: { kind: 'text', text } } : entry,
+      ),
+    });
+    assert.equal(rowIdOf(spaced('North')), inA.id, 'a text filter as it is read, trimmed');
+    const badStamp = restamp('case', 3);
+    assert.match(rowIdOf(badStamp), /\| m=/, 'a stamp that cannot be read keys on the members');
+    ok('the id moves with each stamp field, never with entry order or a text filter’s spaces');
+
+    // Switched, saved and restored, every stamp keeps its hours; the Hours
+    // filter names only the Case it was chosen in.
+    const [onGen] = retargetVariable([{ ref: inA, color: '#f' }], GEN, kinds);
+    const [genInB] = retargetCase([onGen], 'b', cases, kinds);
+    assert.equal(
+      pinnedConstraint(byKey(genInB.ref).get('stat.n'), genInB.ref, names),
+      '≥ 1 (chosen in Base)',
+    );
+    assert.equal(
+      pinnedConstraint(byKey(genInB.ref).get('stat.max'), genInB.ref, names),
+      '≥ 500 (chosen in Base, on Load (MWh))',
+    );
+    const wire = JSON.parse(JSON.stringify(savePins([genInB], ['a', 'b'])));
+    const [back] = restorePins(wire, [
+      { id: 'x', name: 'Base' },
+      { id: 'y', name: 'Alt' },
+    ]);
+    for (const key of ['stat.max', 'stat.n']) {
+      assert.deepEqual(byKey(back.ref).get(key).chosenOn.hours, julyHours, `${key} keeps July`);
+    }
+    assert.deepEqual(back.ref.filterContext, genInB.ref.filterContext);
+    ok('a pin under a month, switched, saved and restored, keeps the hours it was chosen over');
+  }
 }
 
 {

@@ -14,7 +14,6 @@
 
 import { rowKeyOf, type TableRow } from '../model/case-model';
 import {
-  memberSignature,
   resolveSeries,
   specFromRow,
   type ResolveOptions,
@@ -25,6 +24,7 @@ import { RANGE_LABEL, type RangeLimits } from '../series/range';
 import type { SeriesPool } from '../series/pool';
 import { YEAR_SLOT_HOURS, spanOfTable } from '../model/calendar';
 import { SERIES_RESOLVERS } from '../tables/registry';
+import type { PinMembers } from './pin-members';
 import type { AreaTable } from '../tables/area/types';
 import type { BusTable } from '../tables/bus/types';
 import type { GeneratorTable } from '../tables/generator/types';
@@ -33,6 +33,7 @@ import { MEMBER_NOUN as AREA_MEMBERS } from '../tables/area/series';
 import { MEMBER_NOUN as BUS_MEMBERS } from '../tables/bus/series';
 import { MEMBER_NOUN as GENERATOR_MEMBERS } from '../tables/generator/series';
 import {
+  narrowingTerm,
   pinnedConstraint,
   rowSubject,
   type BrowseRowRef,
@@ -85,6 +86,10 @@ export interface DrawContext {
     year: number,
     numYears: number,
   ): RangeLimits;
+  /** The members a narrowed group pin draws, from `pinMembers` over the
+   * loaded tables; undefined for a pin that is not narrowed. Asked only of a
+   * ref with a group and a frozen filter. */
+  narrowedMembers(ref: BrowseRowRef): PinMembers | undefined;
   /** A Calculation and its current result, or undefined when it is gone. */
   calculation(
     calcId: string,
@@ -101,10 +106,63 @@ export function resolveDraw(context: DrawContext, draw: Draw): CaseSeries | null
   // A kind this build cannot draw. Not a `never` check: the drawer may list
   // kinds with no resolver.
   if (!resolve) return null;
-  return resolve(context, draw);
+  const narrowed = narrowedOf(context, draw.ref);
+  if (narrowed === undefined) return resolve(context, draw, undefined);
+  // The line is summed over the members the pin draws NOW. Its buffer key
+  // names the pin's filters, never these members (`narrowingTerm`), so they
+  // can move under one key.
+  return resolve(context, { ...draw, ref: withMembers(draw.ref, narrowed) }, narrowed);
 }
 
-type KindResolver = (context: DrawContext, spec: Draw) => CaseSeries | null;
+type KindResolver = (
+  context: DrawContext,
+  spec: Draw,
+  narrowed: PinMembers | undefined,
+) => CaseSeries | null;
+
+/** `ref`'s narrowed members, asked only of a ref that can be narrowed. */
+function narrowedOf(context: DrawContext, ref: BrowseRowRef): PinMembers | undefined {
+  if (ref.groupBy === undefined || !ref.filterContext || ref.filterContext.length === 0) {
+    return undefined;
+  }
+  return context.narrowedMembers(ref);
+}
+
+/** The ref a narrowed pin resolves as: its members as `pinMembers` gave
+ * them, or none at all for a pin that draws the whole live bucket. */
+export function withMembers(ref: BrowseRowRef, narrowed: PinMembers): BrowseRowRef {
+  if ('live' in narrowed) {
+    const { members: _dropped, ...rest } = ref;
+    return rest;
+  }
+  return { ...ref, members: narrowed.members };
+}
+
+/**
+ * The filters a narrowed pin states on its line, its Filters cell and its
+ * file: each frozen constraint as the pin now reads it. A pin that draws
+ * other members than its filters name says so in `pinMembers`'s own sentence:
+ * a fallback's replaces the text of the one entry it is about, an older
+ * pin's the whole list. The sentence already carries its label and its
+ * constraint, so nothing is added to it.
+ */
+export function pinFilters(
+  ref: BrowseRowRef,
+  narrowed: PinMembers | undefined,
+  cases: CaseNames,
+  shown: Filters,
+): { readonly label: string; readonly constraint: string }[] | undefined {
+  if (!ref.filterContext || ref.filterContext.length === 0) return undefined;
+  // `live` speaks for the whole context; a fallback for the one entry it names.
+  if (narrowed !== undefined && 'live' in narrowed) {
+    return [{ label: narrowed.unsaved, constraint: '' }];
+  }
+  return ref.filterContext.map((entry, at) =>
+    narrowed !== undefined && 'fallback' in narrowed && narrowed.entry === at
+      ? { label: narrowed.fallback, constraint: '' }
+      : { label: entry.label, constraint: pinnedConstraint(entry, ref, cases, shown) },
+  );
+}
 
 /** What each kind contributes: its table and how its subject reads, never
  * its buffer (`draw` takes that from the pool, one plane of the table long). */
@@ -200,18 +258,24 @@ export function tableOfKind(
   }
 }
 
-/** The subject a buffer hangs off: the entity, or the group label plus its
- * frozen member signature. Tagged, so no entity name can spell it. */
+/** The subject a buffer hangs off: the entity, or the group label plus the
+ * term its row id narrows it by (`narrowingTerm`), so one buffer is one row.
+ * Tagged, so no entity name can spell it. */
 function groupSubject(ref: BrowseRowRef): string {
-  return ref.groupBy
-    ? `group:${ref.groupBy}=${ref.groupValue}` +
-        (ref.members ? `~${memberSignature(ref.members)}` : '')
-    : `entity:${String(ref.entity)}`;
+  if (!ref.groupBy) return `entity:${String(ref.entity)}`;
+  const term = narrowingTerm(ref);
+  return `group:${ref.groupBy}=${ref.groupValue}` + (term ? `~${term}` : '');
 }
 
 /** The facets of the line a row draws. The row carries them all but the
  * Case's label, read now; a kind adds only how its subject reads. */
-function facetsOf(context: DrawContext, ref: BrowseRowRef, subject: string): SeriesFacets {
+function facetsOf(
+  context: DrawContext,
+  ref: BrowseRowRef,
+  subject: string,
+  narrowed: PinMembers | undefined,
+): SeriesFacets {
+  const filters = pinFilters(ref, narrowed, context.caseNames, context.filters);
   return {
     caseLabel: context.caseLabel(ref.caseId),
     kind: ref.kind,
@@ -220,14 +284,7 @@ function facetsOf(context: DrawContext, ref: BrowseRowRef, subject: string): Ser
     subject,
     ...(ref.groupBy ? { groupBy: ref.groupBy } : {}),
     ...(ref.perUnit ? { range: RANGE_LABEL } : {}),
-    ...(ref.filterContext && ref.filterContext.length > 0
-      ? {
-          filters: ref.filterContext.map((entry) => ({
-            label: entry.label,
-            constraint: pinnedConstraint(entry, ref, context.caseNames),
-          })),
-        }
-      : {}),
+    ...(filters ? { filters } : {}),
   };
 }
 
@@ -295,20 +352,28 @@ function countedGroup(
   };
 }
 
-function resolveAreaDraw(context: DrawContext, spec: Draw): CaseSeries | null {
+function resolveAreaDraw(
+  context: DrawContext,
+  spec: Draw,
+  narrowed: PinMembers | undefined,
+): CaseSeries | null {
   const owner = areaOf(context, spec.ref.caseId);
   if (!owner) return null;
   return draw(
     context,
     spec,
     owner.data,
-    facetsOf(context, spec.ref, rowSubject(spec.ref, context.caseLabel)),
+    facetsOf(context, spec.ref, rowSubject(spec.ref, context.caseLabel), narrowed),
     `${owner.name} · ${spec.ref.variable}`,
     countedGroup(context, spec.ref, AREA_MEMBERS),
   );
 }
 
-function resolveInterfaceDraw(context: DrawContext, spec: Draw): CaseSeries | null {
+function resolveInterfaceDraw(
+  context: DrawContext,
+  spec: Draw,
+  narrowed: PinMembers | undefined,
+): CaseSeries | null {
   const row = rowAt(context.interfaceRows(), spec.ref);
   if (!row) return null;
   // A path's own limits, or for a group each member's, which the kind sums
@@ -323,7 +388,7 @@ function resolveInterfaceDraw(context: DrawContext, spec: Draw): CaseSeries | nu
     context,
     spec,
     row.data,
-    facetsOf(context, spec.ref, rowSubject(spec.ref, context.caseLabel)),
+    facetsOf(context, spec.ref, rowSubject(spec.ref, context.caseLabel), narrowed),
     row.label,
     // A boundary is named by the name its author gave it: its members and
     // directions are the group's, and a count would say nothing about signs.
@@ -332,7 +397,11 @@ function resolveInterfaceDraw(context: DrawContext, spec: Draw): CaseSeries | nu
   );
 }
 
-function resolveBusDraw(context: DrawContext, spec: Draw): CaseSeries | null {
+function resolveBusDraw(
+  context: DrawContext,
+  spec: Draw,
+  narrowed: PinMembers | undefined,
+): CaseSeries | null {
   const row = rowAt(context.busRows(), spec.ref);
   if (!row) return null;
   const id = Number(spec.ref.entity);
@@ -347,6 +416,7 @@ function resolveBusDraw(context: DrawContext, spec: Draw): CaseSeries | null {
       spec.ref.label === undefined
         ? `${context.busNames().get(id) ?? ''} (${id})`.trim()
         : rowSubject(spec.ref, context.caseLabel),
+      narrowed,
     ),
     row.label,
     spec.ref.groupBy ? countedGroup(context, spec.ref, BUS_MEMBERS) : () => busKey(context, id),
@@ -366,14 +436,18 @@ function busKey(context: DrawContext, id: number): string {
     .join(' ');
 }
 
-function resolveGeneratorDraw(context: DrawContext, spec: Draw): CaseSeries | null {
+function resolveGeneratorDraw(
+  context: DrawContext,
+  spec: Draw,
+  narrowed: PinMembers | undefined,
+): CaseSeries | null {
   const row = rowAt(context.generatorRows(), spec.ref);
   if (!row) return null;
   return draw(
     context,
     spec,
     row.data,
-    facetsOf(context, spec.ref, rowSubject(spec.ref, context.caseLabel)),
+    facetsOf(context, spec.ref, rowSubject(spec.ref, context.caseLabel), narrowed),
     row.label,
     countedGroup(context, spec.ref, GENERATOR_MEMBERS),
   );

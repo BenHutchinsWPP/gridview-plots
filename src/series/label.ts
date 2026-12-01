@@ -75,15 +75,22 @@ export function subjectLabel(facets: SeriesFacets): string {
   return facets.groupBy ? `${facets.groupBy} = ${facets.subject}` : facets.subject;
 }
 
+/** One frozen filter as a line reads it: its label and constraint, or the
+ * label alone when it carries its whole sentence. */
+export function filterEntryText(entry: {
+  readonly label: string;
+  readonly constraint: string;
+}): string {
+  return entry.constraint === '' ? entry.label : `${entry.label} ${entry.constraint}`;
+}
+
 /** Qualifiers that change what the numbers MEAN (normalisation, filters),
  * which the figures alone do not show. */
 function qualifiers(facets: SeriesFacets): string[] {
   const out: string[] = [];
   if (facets.range) out.push(facets.range);
   if (facets.filters && facets.filters.length > 0) {
-    out.push(
-      `filtered: ${facets.filters.map((entry) => `${entry.label} ${entry.constraint}`).join('; ')}`,
-    );
+    out.push(`filtered: ${facets.filters.map(filterEntryText).join('; ')}`);
   }
   return out;
 }

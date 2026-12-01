@@ -18,8 +18,6 @@ const {
   chosenInterfaceGroupMapping,
   clearInterfaceGroups,
   coefficientsOfGroup,
-  directionOf,
-  directionSpellings,
   exportInterfaceGroups,
   hasInterfaceGroups,
   interfaceGroupNames,
@@ -31,6 +29,7 @@ const {
   signOf,
   summarizeInterfaceGroups,
 } = await import('../src/tables/interface/groups.ts');
+const { directionOf, directionSpellings, signCell } = await import('../src/lookups/direction.ts');
 
 let checks = 0;
 function ok(what) {
@@ -67,7 +66,28 @@ const AXIS = ['SYN-P01', 'SYN-P02', 'SYN-P03'];
   assert.ok(spellings.forward.includes('forward'));
   assert.ok(spellings.reversed.includes('reversed'));
   assert.ok(!spellings.forward.includes(''), 'the blank is a default, not a spelling to print');
+  assert.deepEqual(
+    [...spellings.forward].sort(),
+    ['1', '+1', '+', 'forward', 'fwd', 'f', 'positive', 'added'].sort(),
+  );
+  assert.deepEqual(
+    [...spellings.reversed].sort(),
+    ['-1', '-', 'reverse', 'reversed', 'rev', 'r', 'negative', 'subtracted'].sort(),
+  );
+  // The refusal and the mapping pane's hint print the first three of each.
+  assert.deepEqual(spellings.forward.slice(0, 3), ['1', '+1', '+']);
+  assert.deepEqual(spellings.reversed.slice(0, 3), ['-1', '-', 'reverse']);
   ok('a direction cell is read from a stated list; anything else states no direction');
+
+  // The words a Sign column writes read back, beside every older spelling.
+  assert.equal(directionOf('added'), 'forward');
+  assert.equal(directionOf(' Subtracted '), 'reversed');
+  assert.equal(signCell('forward'), 'added');
+  assert.equal(signCell('reversed'), 'subtracted');
+  for (const direction of ['forward', 'reversed']) {
+    assert.equal(directionOf(signCell(direction)), direction);
+  }
+  ok('signCell round-trips through directionOf, and added / subtracted are read');
 }
 
 // ------------------------------------------------------------- ingest

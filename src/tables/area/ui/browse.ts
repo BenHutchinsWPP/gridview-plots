@@ -31,7 +31,7 @@ import {
   type BrowseRowRef,
   type BrowseTab,
 } from '../../../ui/browse-model';
-import { areasIn, groupingNames } from '../groupings';
+import { areasIn, coefficientsOfGroup, groupingNames } from '../groupings';
 import { applyMask, buildSeries, planeLength, planeStart, quantiles, stats } from '../kernels';
 import { ruleFor, RATIO_METRICS, withheldFromGroups } from '../rules';
 import type { AreaTable } from '../types';
@@ -71,6 +71,9 @@ export interface AreaBrowseInput {
   keep?: ReadonlySet<string>;
   /** "% of range": stats of each series over its own peak, as ratios. */
   perUnit?: boolean;
+  /** Only these areas are listed; the rest are dropped before any stat is
+   * taken, so a caller needing a few rows pays for those. */
+  only?: ReadonlySet<string | number>;
 }
 
 export function buildAreaTab(input: AreaBrowseInput): BrowseTab {
@@ -199,6 +202,7 @@ export function buildAreaTab(input: AreaBrowseInput): BrowseTab {
           seriesScratch.subarray(0, planeLength(table.data)),
           weightsScratch.subarray(0, planeLength(table.data)),
           table.caseLabel,
+          byCase ? undefined : coefficientsOfGroup(groupName, scopedMembers),
         );
         if (built.values === null) continue;
         // The aggregate's caveats (plain-mean fallback, zero-weight hours)
@@ -259,6 +263,7 @@ export function buildAreaTab(input: AreaBrowseInput): BrowseTab {
     for (let i = 0; i < table.data.areas.length; i++) {
       const name = table.data.areas[i];
       if (areas !== null && !areas.has(name)) continue;
+      if (input.only !== undefined && !input.only.has(name)) continue;
       refs.push(
         withRowId({
           kind: 'area',

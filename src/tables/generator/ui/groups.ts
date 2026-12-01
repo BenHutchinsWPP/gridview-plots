@@ -19,12 +19,16 @@ import {
   showMembershipEditor,
   type CandidateSubset,
   type EditorApplied,
+  type MemberMark,
 } from '../../../ui/membership-editor';
+import type { MarkKey } from '../../../ui/membership-model';
+import { signCell } from '../../../lookups/direction';
 import { cellValue } from '../../../lookups/merge';
 import { lookupFor } from '../../../lookups/store';
 import type { LookupTable } from '../../../lookups/types';
 import { BUS_ID_COLUMN, UNIT_ID_COLUMN } from '../resolve';
 import {
+  coefficientsOfGroup,
   editorCsvShape,
   generatorGroupNames,
   indexForMapping,
@@ -57,6 +61,8 @@ export interface GeneratorGroupEditorInput {
  * unit) rows that ride along. */
 export interface GeneratorGroupEdit {
   members: ReadonlyMap<string, readonly string[]>;
+  /** The members of `members` that subtract, per group. */
+  reversed: ReadonlyMap<string, ReadonlySet<string>>;
   unresolved: readonly UnresolvedPairRow[];
 }
 
@@ -103,7 +109,13 @@ export function showGeneratorGroupEditor(
   const offerable = new Set(axis);
 
   const initial = new Map<string, readonly string[]>();
-  for (const name of generatorGroupNames()) initial.set(name, unitsInGroup(name));
+  const marks: MarkKey[] = [];
+  for (const name of generatorGroupNames()) {
+    initial.set(name, unitsInGroup(name));
+    for (const [unit, sign] of coefficientsOfGroup(name)) {
+      if (sign === -1) marks.push([name, unit]);
+    }
+  }
 
   // Rows no loaded list claims: not editable membership, returned untouched.
   let kept: UnresolvedPairRow[] = unresolvedMembershipRows().map((row) => ({ ...row }));
@@ -112,8 +124,23 @@ export function showGeneratorGroupEditor(
 
   /** The saved file's shape, recomputed whenever `kept` changes: a list that
    * claims a unit, or any kept row, earns the id columns (and makes
-   * `keptRow` safe to call). */
-  let shape = editorCsvShape(identifiers.size > 0 || kept.length > 0);
+   * `keptRow` safe to call). `signed` adds the Sign column. */
+  const shapeOf = (signed: boolean) =>
+    editorCsvShape(identifiers.size > 0 || kept.length > 0, signed);
+
+  const memberMark: MemberMark = {
+    label: (marked) => (marked ? 'Subtracted' : 'Added'),
+    title: (marked) =>
+      marked
+        ? 'Counted × −1: subtracted from the group’s sum. Click to add it instead.'
+        : 'Counted × +1, added to the group’s sum. Click to subtract it.',
+    csv: (marked) => signCell(marked ? 'reversed' : 'forward'),
+    initial: marks,
+    optionalColumn: true,
+    // A kept (bus, unit) row lives outside the model, so its sign would
+    // otherwise be lost from a file that marks nothing else.
+    extraSigned: () => kept.some((row) => row.direction === 'reversed'),
+  };
 
   // With-data / without-data subsets, offered only once a case is loaded,
   // the same condition `problem()` uses for its "no data" flag.
@@ -156,13 +183,18 @@ export function showGeneratorGroupEditor(
     initial,
     confirmLabel: 'Apply groups',
     downloadName: 'GeneratorGroups.csv',
-    csvHeader: () => shape.columns.join(','),
+    csvHeader: (signed) => shapeOf(signed).columns.join(','),
+    memberMark,
     /** An unlisted unit still writes its row: the membership IS the name. */
-    csvCells: (unit, group) => shape.row(unit, identifiers.get(unit), group),
+    csvCells: (unit, group, marked, signed) =>
+      shapeOf(signed).row(unit, identifiers.get(unit), group, marked ? 'reversed' : 'forward'),
     /** Unresolved (bus, unit) rows, written with a blank Name so the fleet
      * does not shrink on save; reload keyed on the pair recovers them. Keyed
      * on Name they are refused row by row, and counted. */
-    csvExtraRows: () => kept.map((row) => shape.keptRow(row.busId, row.unitId, row.group)),
+    csvExtraRows: (signed) =>
+      kept.map((row) =>
+        shapeOf(signed).keptRow(row.busId, row.unitId, row.group, row.direction ?? 'forward'),
+      ),
     requireGroups: true,
     /** Why a member cannot be plotted, or null. Three distinct problems with
      * three fixes, checked in order. */
@@ -195,14 +227,26 @@ export function showGeneratorGroupEditor(
           mapping.mapping,
           indexForMapping(lookupFor('generatorlist'), mapping.mapping),
         );
-        api.replace(plan.members);
+        api.replace(
+          plan.members,
+          [...plan.reversed].flatMap(([group, names]) =>
+            [...names].map((name): MarkKey => [group, name]),
+          ),
+        );
         kept = plan.kept.map((row) => ({ ...row }));
-        shape = editorCsvShape(identifiers.size > 0 || kept.length > 0);
       } catch (error) {
         api.complain(error instanceof Error ? error.message : String(error));
       }
       api.repaint();
     },
-    result: (model) => ({ members: model.snapshot(), unresolved: kept }),
+    result: (model) => {
+      const reversed = new Map<string, Set<string>>();
+      for (const [group, unit] of model.markSnapshot()) {
+        const set = reversed.get(group) ?? new Set<string>();
+        set.add(unit);
+        reversed.set(group, set);
+      }
+      return { members: model.snapshot(), reversed, unresolved: kept };
+    },
   });
 }

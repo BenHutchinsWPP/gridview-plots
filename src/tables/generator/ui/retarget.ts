@@ -13,9 +13,9 @@ import { CASE_GROUP_BY } from '../../../series/model';
 import type { BrowseRowRef } from '../../../ui/browse-model';
 import type { KindAnswers } from '../../../ui/browse-retarget';
 import { derivedAttribute } from '../derived';
-import { GENERATOR_GROUP_BY, unitsInGroup } from '../groups';
+import { GENERATOR_GROUP_BY, coefficientsOfGroup, unitsInGroup } from '../groups';
 import { unitOf } from '../rules';
-import { isPower, rangeNeedsList } from '../series';
+import { capsRefusal, isPower, rangeNeedsList, signedCapsOf, type SignedRow } from '../series';
 import type { GeneratorTable } from '../types';
 
 function groupHasData(ref: BrowseRowRef, data: GeneratorTable): boolean {
@@ -51,8 +51,23 @@ export const generatorAnswers: KindAnswers<GeneratorTable> = {
   unitOf,
   percentRefusal(ref, data) {
     const unit = unitOf(data.quantity);
-    return ref.groupBy !== undefined && isPower(unit) && !lookupFor('generatorlist')
-      ? rangeNeedsList(unit)
-      : undefined;
+    if (ref.groupBy === undefined || !isPower(unit)) return undefined;
+    const list = lookupFor('generatorlist');
+    if (!list) return rangeNeedsList(unit);
+    if (ref.groupBy !== GENERATOR_GROUP_BY) return undefined;
+    // The units the line would sum: the group's (or the pin's frozen) members
+    // that carry data here, each with the group's current sign.
+    const value = String(ref.groupValue);
+    const held = (ref.members?.map(String) ?? unitsInGroup(value)).filter((name) => {
+      const index = data.generators.indexOf(name);
+      return index >= 0 && data.presence[index] === 1;
+    });
+    const signs = coefficientsOfGroup(value, held);
+    const rows: SignedRow[] = [];
+    for (const name of held) {
+      const row = list.index.get(name);
+      if (row !== undefined) rows.push({ row, sign: signs.get(name) ?? 1 });
+    }
+    return capsRefusal(value, signedCapsOf(list, rows));
   },
 };

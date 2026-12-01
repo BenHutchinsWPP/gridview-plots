@@ -18,11 +18,12 @@ import type { OperandCatalog, PickObject, PickVariable } from '../calc/ui/catalo
 import { mergeUnitChoices, type UnitChoice, type UnitRuleIn } from '../calc/units';
 import type { RankMemo } from '../kernels';
 import type { LookupTable, LookupVariant } from '../lookups/types';
+import { CASE_GROUP_BY } from '../series/model';
 import type { RangeLimits } from '../series/range';
 import type { AreaQuery } from '../tables/area/types';
 import { areasIn, groupingNames } from '../tables/area/groupings';
 import { combinesAcrossAreas, groupsRefusal as areaGroupsRefusal } from '../tables/area/rules';
-import { declareAreaTabs } from '../tables/area/ui/browse';
+import { buildAreaTab, declareAreaTabs } from '../tables/area/ui/browse';
 import { areaAnswers } from '../tables/area/ui/retarget';
 import { BUS_GROUP_BY, busesInGroup, busGroupNames } from '../tables/bus/groups';
 import {
@@ -30,15 +31,16 @@ import {
   combinesAcrossBuses,
   groupsRefusal as busGroupsRefusal,
 } from '../tables/bus/rules';
-import { declareBusTabs } from '../tables/bus/ui/browse';
+import { buildBusTab, declareBusTabs } from '../tables/bus/ui/browse';
 import { busAnswers } from '../tables/bus/ui/retarget';
 import { derivedAttribute } from '../tables/generator/derived';
+import { bucketLabelFor } from '../lookups/reduce';
 import {
   combinesAcrossGenerators,
   groupsRefusal as generatorGroupsRefusal,
 } from '../tables/generator/rules';
 import { GENERATOR_GROUP_BY, generatorGroupNames, unitsInGroup } from '../tables/generator/groups';
-import { declareGeneratorTabs } from '../tables/generator/ui/browse';
+import { buildGeneratorTab, declareGeneratorTabs } from '../tables/generator/ui/browse';
 import { generatorAnswers } from '../tables/generator/ui/retarget';
 import {
   combinesAcrossInterfaces,
@@ -49,13 +51,25 @@ import {
   interfaceGroupNames,
   membersOfGroup,
 } from '../tables/interface/groups';
-import { declareInterfaceTabs } from '../tables/interface/ui/browse';
+import { buildInterfaceTab, declareInterfaceTabs } from '../tables/interface/ui/browse';
 import { interfaceAnswers } from '../tables/interface/ui/retarget';
 import type { AreaTable } from '../tables/area/types';
 import type { BusTable } from '../tables/bus/types';
 import type { GeneratorTable } from '../tables/generator/types';
 import type { InterfaceTable } from '../tables/interface/types';
-import { withRowId, type BrowseRowRef, type SelectionEntry } from '../ui/browse-model';
+import type { AreaBrowseTable } from '../tables/area/ui/browse';
+import type { BusBrowseTable } from '../tables/bus/ui/browse';
+import type { GeneratorBrowseTable } from '../tables/generator/ui/browse';
+import type { InterfaceBrowseTable } from '../tables/interface/ui/browse';
+import {
+  visibleRows,
+  withoutEmptyRows,
+  withRowId,
+  type BrowseRowRef,
+  type BrowseTab,
+  type ColumnFilter,
+  type SelectionEntry,
+} from '../ui/browse-model';
 import { carriedVariable, pairTabs } from '../ui/browse-strip';
 import type { DeclaredTab } from './browse-tabs';
 import type {
@@ -81,7 +95,20 @@ import {
   type RetargetRow,
   type VariableSwitch,
 } from '../ui/browse-retarget';
-import { identityOf, type BrowseKindRow, type BrowseScopes } from './browse-scope';
+import {
+  createBrowseScopes,
+  identityOf,
+  type BrowseKindRow,
+  type BrowseScopes,
+} from './browse-scope';
+import { pinFilters, withMembers } from './draw';
+import {
+  PIN_MISSING,
+  pinMembers,
+  type ChosenView,
+  type PinMembers,
+  type PinMembersHost,
+} from './pin-members';
 import type { CaseViews } from './case-views';
 import type { GroupedKind, GroupEditing } from './group-editing';
 
@@ -114,7 +141,10 @@ const PAIRED_TABS: Readonly<Record<string, string>> = {
  * A groups tab can only sum, so a quantity its kind will not combine is left
  * out of its dropdown (and not carried over by the pairing). */
 const TAB_OFFERS: Readonly<
-  Record<string, (variable: string, holders: readonly BrowseKindRow['data'][]) => boolean>
+  Record<
+    string,
+    (variable: string, holders: readonly BrowseKindRow['data'][], authored?: boolean) => boolean
+  >
 > = {
   'area-groups': combinesAcrossAreas,
   'generator-groups': combinesAcrossGenerators,
@@ -135,15 +165,20 @@ const TAB_REFUSALS: Readonly<Record<string, (variable: string) => string>> = {
 /** One kind's switch answers over its loaded tables, with the rule its
  * groups tab offers by, so a switched group pin never lands on a quantity
  * that tab would refuse. */
-function retargetOf<D extends BrowseKindRow['data']>(
+export function retargetOf<D extends BrowseKindRow['data']>(
   kind: string,
   rows: readonly RetargetRow<D>[],
   answers: KindAnswers<D>,
+  narrowed?: (ref: BrowseRowRef) => BrowseRowRef,
 ): KindRetarget<D> {
   return {
     ...answers,
     rows,
-    combines: (variable, data) => TAB_OFFERS[PAIRED_TABS[kind] ?? '']?.(variable, [data]) ?? true,
+    ...(narrowed ? { narrowed } : {}),
+    // The Case bucket is the table's own axis: no authored group's factor bears on it.
+    combines: (variable, data, ref) =>
+      TAB_OFFERS[PAIRED_TABS[kind] ?? '']?.(variable, [data], ref?.groupBy !== CASE_GROUP_BY) ??
+      true,
   };
 }
 
@@ -253,6 +288,10 @@ export interface BrowseWiringHost {
   /** Every tab's ranking, kept per cube while its mask and rows hold still. */
   ranks: RankMemo;
   query(): AreaQuery;
+  /** Moves with everything a narrowed pin's members depend on and the
+   * wiring cannot see: the group maps, limits, lists, Cases and every loaded
+   * table (`freshnessKey`, the terms the drawer's own signature is built from). */
+  pinRevision(): string;
   areaMemberships(): ReadonlyMap<string, readonly string[]>;
   generatorMemberships(): ReadonlyMap<string, readonly string[]>;
   busMemberships(): ReadonlyMap<number, readonly string[]>;
@@ -287,14 +326,197 @@ export interface BrowseWiringHost {
 export function createBrowseWiring(host: BrowseWiringHost) {
   const { views, browse, scratch: browseScratch, ranks: browseRanks } = host;
 
+  // -------------------------------------------------------- narrowed pins
+  //
+  // A narrowed group pin draws its bucket's members NOW, narrowed by the
+  // filters it was pinned under, each tested on the ungrouped tab it was
+  // chosen on. That tab is built here over the LOADED tables (a pin's Case
+  // may be switched off in the drawer), through scopes of its own: the
+  // drawer's `browse` holds one mask per table and a variable per kind, which
+  // a build over another pin's hours would leave behind.
+
+  const pinScopes = createBrowseScopes();
+
+  function pinRows(kind: string): readonly BrowseKindRow[] {
+    switch (kind) {
+      case 'area':
+        return views.areaRows();
+      case 'generator':
+        return views.generatorRows();
+      case 'bus':
+        return views.busRows();
+      case 'interface':
+        return views.interfaceRows();
+      default:
+        return [];
+    }
+  }
+
+  /** Every entity a table's axis names, as its tab lists them. */
+  function axisNames(kind: string, data: BrowseKindRow['data']): readonly (string | number)[] {
+    switch (kind) {
+      case 'area':
+        return (data as AreaTable).areas;
+      case 'generator':
+        return (data as GeneratorTable).generators;
+      case 'bus':
+        return Array.from((data as BusTable).buses);
+      default:
+        return (data as InterfaceTable).interfaces;
+    }
+  }
+
+  function ungroupedTab(
+    kind: string,
+    tables: readonly unknown[],
+    view: ChosenView,
+    only: ReadonlySet<string | number>,
+  ): BrowseTab {
+    const common = { areas: null, perUnit: view.perUnit, only };
+    switch (kind) {
+      case 'area':
+        return buildAreaTab({
+          ...common,
+          tables: tables as AreaBrowseTable[],
+          variable: view.variable,
+          areaMemberships: host.areaMemberships(),
+        });
+      case 'generator':
+        return buildGeneratorTab({
+          ...common,
+          tables: tables as GeneratorBrowseTable[],
+          list: host.lookupFor('generatorlist'),
+          areaMemberships: host.areaMemberships(),
+          ownMemberships: host.generatorMemberships(),
+        });
+      case 'bus':
+        return buildBusTab({
+          ...common,
+          tables: tables as BusBrowseTable[],
+          list: host.lookupFor('buslist'),
+          areaMemberships: host.areaMemberships(),
+          ownMemberships: host.busMemberships(),
+        });
+      default:
+        return buildInterfaceTab({
+          ...common,
+          tables: tables as InterfaceBrowseTable[],
+          limitsOf: host.interfaceRange,
+        });
+    }
+  }
+
+  function passing(
+    view: ChosenView,
+    key: string,
+    filter: ColumnFilter,
+    entities: readonly (string | number)[],
+  ): ReadonlySet<string | number> | { readonly missing: string } {
+    const choices = views.caseChoices();
+    // By exact name, never `caseForName`: a display name is not the Case a
+    // filter was chosen in.
+    const owner = choices.find((entry) => entry.name === view.caseName);
+    if (!owner) return { missing: PIN_MISSING.case };
+    const { kind } = view;
+    const named = new Map(
+      choices.map((entry) => [entry.id, { name: entry.name, label: entry.label }] as const),
+    );
+    pinScopes.set(kind, view.variable);
+    const scope = pinScopes.scope(pinRows(kind), kind, [owner.id], view.hours, named);
+    if (scope.variable !== view.variable || scope.tables.length === 0) {
+      return { missing: PIN_MISSING.variable };
+    }
+    // The masks are this scope's own, rewritten by its next call: read now.
+    if (scope.tables.every((table) => !table.mask.includes(1))) {
+      return { missing: PIN_MISSING.hours };
+    }
+    const tab = withoutEmptyRows(ungroupedTab(kind, scope.tables, view, new Set(entities)));
+    if (!tab.columns.some((column) => column.key === key)) {
+      return { missing: PIN_MISSING.column };
+    }
+    // The column is tested whether or not it is shown: a pin froze a filter
+    // on it, and the drawer's own view of it is not the pin's.
+    const kept = visibleRows(tab, {
+      sort: null,
+      filters: new Map([[key, filter]]),
+      columnOverrides: new Map([[key, true]]),
+    });
+    return new Set(Array.from(kept, (row) => tab.rows[row].entity));
+  }
+
+  /** The bucket's members now, in its own table, in axis order; `[]` only
+   * for a bucket that is loaded and empty. A table, list or column that is
+   * not loaded is `missing`, which is no bucket at all. */
+  function liveMembers(ref: BrowseRowRef): (string | number)[] | { readonly missing: string } {
+    const rows = pinRows(ref.kind).filter(
+      (row) => row.caseId === ref.caseId && (ref.kind === 'area' || row.slotKey === ref.slotKey),
+    );
+    const row = rows[0];
+    if (ref.groupBy === undefined) return [];
+    if (!row) return { missing: 'its table' };
+    const value = String(ref.groupValue);
+    const names = axisNames(ref.kind, row.data);
+    const carried = (data: { presence: Uint8Array }) =>
+      names.filter((_, index) => data.presence[index] === 1);
+    if (ref.kind === 'area') {
+      if (ref.groupBy === CASE_GROUP_BY) return [...names];
+      const held = new Set(areasIn(value));
+      return names.filter((name) => held.has(String(name)));
+    }
+    const present = carried(row.data as unknown as { presence: Uint8Array });
+    if (ref.groupBy === CASE_GROUP_BY) return present;
+    if (ref.kind === 'interface') {
+      if (ref.groupBy !== INTERFACE_GROUP_BY) return [];
+      const held = new Set(membersOfGroup(value).map((member) => member.name));
+      return present.filter((name) => held.has(String(name)));
+    }
+    if (ref.kind === 'generator' && ref.groupBy === GENERATOR_GROUP_BY) {
+      const held = new Set(unitsInGroup(value));
+      return present.filter((name) => held.has(String(name)));
+    }
+    if (ref.kind === 'bus' && ref.groupBy === BUS_GROUP_BY) {
+      const held = new Set(busesInGroup(value));
+      return present.filter((name) => held.has(Number(name)));
+    }
+    // A list column's bucket: the units the list labels so, as the tab sums.
+    const list = host.lookupFor(ref.kind === 'bus' ? 'buslist' : 'generatorlist');
+    if (!list) return { missing: ref.kind === 'bus' ? 'BusList' : 'GeneratorList' };
+    const column = String(ref.groupBy);
+    const derived = ref.kind === 'generator' ? derivedAttribute(column) : undefined;
+    if (!derived && !list.byName.has(column)) return { missing: `the ${column} column` };
+    return present.filter(
+      (name) =>
+        (derived
+          ? derived.labelOf((source) => bucketLabelFor(name, list, source))
+          : bucketLabelFor(name, list, column)) === value,
+    );
+  }
+
+  const pinHost: PinMembersHost = {
+    passing,
+    liveMembers,
+    caseName: (caseId) => views.caseChoices().find((entry) => entry.id === caseId)?.name,
+    revision: () => host.pinRevision(),
+  };
+
+  /** What a pin draws: undefined for one that is not narrowed. */
+  const pinMembersOf = (ref: BrowseRowRef): PinMembers | undefined =>
+    pinMembers(ref, pinHost, views.caseNames);
+
+  /** `ref` with the members `pinMembers` gives it, for the switches' answers. */
+  function narrowedRef(ref: BrowseRowRef): BrowseRowRef {
+    const narrowed = pinMembersOf(ref);
+    return narrowed === undefined ? ref : withMembers(ref, narrowed);
+  }
+
   /** Each kind's answers to the Selected tab's switch, over every loaded
    * table (not the enabled scope: a pin's Case may be switched off). */
   function pinRetargets(): KindRetargets {
     return {
-      area: retargetOf('area', views.areaRows(), areaAnswers),
-      bus: retargetOf('bus', views.busRows(), busAnswers),
-      generator: retargetOf('generator', views.generatorRows(), generatorAnswers),
-      interface: retargetOf('interface', views.interfaceRows(), interfaceAnswers),
+      area: retargetOf('area', views.areaRows(), areaAnswers, narrowedRef),
+      bus: retargetOf('bus', views.busRows(), busAnswers, narrowedRef),
+      generator: retargetOf('generator', views.generatorRows(), generatorAnswers, narrowedRef),
+      interface: retargetOf('interface', views.interfaceRows(), interfaceAnswers, narrowedRef),
       [CALC_KIND]: calculationRetarget(host.calculations()),
     };
   }
@@ -574,6 +796,11 @@ export function createBrowseWiring(host: BrowseWiringHost) {
   }
 
   const handlers: BrowseDrawerHandlers = {
+    pinFilters(ref, shown) {
+      return (pinFilters(ref, pinMembersOf(ref), views.caseNames, shown) ?? [])
+        .map((entry) => (entry.constraint ? `${entry.label}: ${entry.constraint}` : entry.label))
+        .join('; ');
+    },
     resolveColor(ref) {
       if (ref.kind === 'generator' && ref.groupBy) {
         // Every derived attribute carries its own palette, so no branch is
@@ -708,5 +935,9 @@ export function createBrowseWiring(host: BrowseWiringHost) {
     declareTabs: declareBrowseTabs,
     /** The Selected tab's switches for the drawer's current build. */
     switches: switchesFor,
+    /** The members a narrowed group pin draws, over the loaded tables. */
+    pinMembers: pinMembersOf,
+    /** The host `pinMembers` asks, for a test that reads its revision. */
+    pinHost,
   };
 }

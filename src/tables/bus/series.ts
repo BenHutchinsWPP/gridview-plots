@@ -25,8 +25,8 @@ import type { CaseSeries } from '../../ui/charts';
 import { applyMask, buildSeries, busIndex, isAllZero, quantiles, stats } from './kernels';
 import { spatialOf, spatialRefusal, unitOf } from './rules';
 import { lookupFor } from '../../lookups/store';
-import { reduceMembers, reduceSingleBucket } from '../../lookups/reduce';
-import { BUS_GROUP_BY, busesInGroup } from './groups';
+import { reduceSignedMembers, reduceSingleBucket } from '../../lookups/reduce';
+import { BUS_GROUP_BY, coefficientsOfGroup } from './groups';
 import type { BusTable } from './types';
 import { PERCENT, normalizeToRange, rangeLabel } from '../../series/range';
 
@@ -68,9 +68,11 @@ export function resolveBusSeries(
         `"${data.quantity}" cannot be combined across buses.`;
       return refusedSeries(options, data.quantity, reason, buffers, unit);
     }
-    // A frozen member set is the pin's truth and the map's current
-    // membership is only the fallback -- the same rule Generator's resolver
-    // draws a user-authored group by. Ids, not names: see the header.
+    // A member set handed in is the pin's truth: the live bucket narrowed by
+    // its saved filters, or the list it was saved with when a filter cannot
+    // be tested (`pinMembers`). The map's current membership is only the
+    // answer for a subject that carries none -- the same rule Generator's
+    // resolver draws a user-authored group by. Ids, not names: see the header.
     const members =
       spec.subject.members !== undefined
         ? new Set<string | number>(spec.subject.members.map(Number))
@@ -103,13 +105,16 @@ export function resolveBusSeries(
         );
       }
     } else if (spec.subject.groupBy === BUS_GROUP_BY) {
-      const ids = members ?? new Set<string | number>(busesInGroup(spec.subject.value));
-      const count = reduceMembers(
+      const coefficients = coefficientsOfGroup(
+        spec.subject.value,
+        spec.subject.members?.map(Number),
+      );
+      const count = reduceSignedMembers(
         data.cube,
         data.numYears * YEAR_SLOT_HOURS,
         data.presence,
         data.buses,
-        ids,
+        coefficients,
         buffers.series,
         summed,
       );

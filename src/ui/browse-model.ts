@@ -23,6 +23,15 @@ import { CASE_GROUP_BY, memberSignature } from '../series/model';
 import { subjectLabel } from '../series/label';
 import { CASE_COLORS } from './palette';
 import { CALC_KIND, calcIdOf, isCalculationRef, isCalculationRowId } from '../calc/ids';
+import { SEASON_NAMES, TOU_LABELS, YEAR_SLOT_DAYS } from '../model/calendar';
+import type { Filters } from '../model/types';
+import {
+  chosenHoursOf,
+  filtersKey,
+  filtersLabel,
+  filtersOfChosen,
+  type ChosenHours,
+} from '../app/browse-scope';
 
 /** A cell's value. `null` is blank, whatever the file spelled it. */
 export type CellValue = string | number | null;
@@ -56,14 +65,17 @@ export interface BrowseRowRef {
   readonly axisIndex: number;
   readonly groupBy?: string;
   readonly groupValue?: string;
-  /** For a group narrowed by a filter or scope: the member keys, frozen at
-   * build time. A pin outlives its view, so its membership cannot be
-   * re-derived from a bucket the filters have since rebuilt. Absent means the
-   * whole (live) bucket. */
+  /** For a group narrowed by a filter: the member keys at build time. A
+   * narrowed pin is the live bucket narrowed by its frozen filters
+   * (`pinMembers` in src/app/pin-members.ts), so this list is drawn only
+   * when a filter cannot be tested again, and it is never in the row id of a
+   * ref whose filters are saved as data. Absent means the whole (live)
+   * bucket. */
   readonly members?: readonly (string | number)[];
-  /** For a group built under column filters: the constraints that chose its
-   * members, frozen at build time so a pin's label does not change when the
-   * filter moves. */
+  /** For a group built under column filters: the filters that chose its
+   * members, frozen at build time, each with its text (so a pin's label does
+   * not change when the tab's filter moves), the filter itself and what it
+   * was chosen on. */
   readonly filterContext?: readonly FilterContextEntry[];
   /** Whether this row is drawn as "% of range" (`src/series/range.ts`). The
    * field name is bundle wire format: renaming it breaks restoring saved pins. */
@@ -82,16 +94,17 @@ export type RowIdParts = Pick<
   | 'groupBy'
   | 'groupValue'
   | 'members'
+  | 'filterContext'
   | 'perUnit'
 >;
 
 /**
  * A row's id, built from its parts by every tab and by a restore alike: a tick,
  * a swatch and the Selected tab all match on it, so a restore must produce the
- * same string the live tab builds. The quantity is in every id; the member
- * signature separates one group narrowed two ways; `p.u.` separates a
- * "% of range" line from the same line in MW. Restored pins match on that
- * token, so its spelling is wire format.
+ * same string the live tab builds. The quantity is in every id; the
+ * narrowing term (`narrowingTerm`) separates one group narrowed two ways;
+ * `p.u.` separates a "% of range" line from the same line in MW. Restored
+ * pins match on that token, so its spelling is wire format.
  */
 export function rowIdOf(parts: RowIdParts): string {
   // A Calculation's id carries neither name nor unit, so a rename keeps its pins.
@@ -103,11 +116,92 @@ export function rowIdOf(parts: RowIdParts): string {
     parts.slotKey,
     parts.groupBy !== undefined ? `${parts.groupBy}=${parts.groupValue}` : String(parts.entity),
     parts.variable,
-    parts.members ? `m=${memberSignature(parts.members)}` : '',
+    narrowingTerm(parts),
     parts.perUnit ? 'p.u.' : '',
   ]
     .filter(Boolean)
     .join(' | ');
+}
+
+/**
+ * What tells one narrowed group from another in a row id and a buffer key.
+ * A group whose filters are all saved as data is keyed on them (`f=`), never
+ * on its members: it draws its bucket's members now, so the same filters
+ * pinned twice are one line and different filters never merge. A group
+ * narrowed under filters saved only as text, by an older build, takes no
+ * term: it draws the whole live bucket, so it is that bucket's row. Any other
+ * frozen member list is keyed on its members (`m=`).
+ */
+export function narrowingTerm(
+  ref: Pick<BrowseRowRef, 'groupBy' | 'members' | 'filterContext'>,
+): string {
+  const context = ref.filterContext;
+  if (ref.groupBy !== undefined && Array.isArray(context) && context.length > 0) {
+    if (context.every(readableEntry)) return `f=${filterSignature(context)}`;
+    if (!context.some((entry) => entryOf(entry)?.filter !== undefined)) return '';
+  }
+  return ref.members ? `m=${memberSignature(ref.members)}` : '';
+}
+
+/** A saved entry as an object, or undefined: a bundle may hold anything. */
+function entryOf(entry: unknown): Partial<FilterContextEntry> | undefined {
+  return typeof entry === 'object' && entry !== null ? (entry as FilterContextEntry) : undefined;
+}
+
+/** Whether a frozen entry can be tested again: its filter reads and its
+ * stamp, when it has one, reads. One rule for the row id (`f=`) and for
+ * which members the pin draws, so a pin keyed on its filters is never drawn
+ * from its stored members. */
+export function readableEntry(entry: unknown): entry is FilterContextEntry {
+  const object = entryOf(entry);
+  return (
+    object !== undefined &&
+    readColumnFilter(object.filter) !== undefined &&
+    (object.chosenOn === undefined || readChosenOn(object.chosenOn) !== undefined)
+  );
+}
+
+/** A saved member list: entities only, else undefined. */
+export function readMembers(value: unknown): (string | number)[] | undefined {
+  return Array.isArray(value) &&
+    value.every((entry) => typeof entry === 'string' || typeof entry === 'number')
+    ? (value as (string | number)[])
+    : undefined;
+}
+
+/**
+ * The frozen filters as one string: entries in key order, each filter in a
+ * canonical form (ticks as a sorted set, text trimmed as `filterConstraint`
+ * reads it) and what it was chosen on in a fixed order, its hours as
+ * `filtersKey` writes them. So an unsorted saved list keys as the live row.
+ */
+export function filterSignature(context: readonly FilterContextEntry[]): string {
+  const canonical = [...context]
+    .map((entry) => {
+      const filter = readColumnFilter(entry.filter);
+      const chosen = readChosenOn(entry.chosenOn);
+      return [
+        String(entry.key),
+        filter === undefined
+          ? null
+          : filter.kind === 'text'
+            ? ['text', filter.text.trim()]
+            : filter.kind === 'values'
+              ? ['values', [...new Set(filter.values)].sort()]
+              : ['range', filter.min, filter.max],
+        chosen === undefined
+          ? null
+          : [
+              chosen.variable,
+              chosen.unit,
+              chosen.case ?? null,
+              chosen.perUnit === true,
+              filtersKey(filtersOfChosen(chosen.hours)),
+            ],
+      ] as const;
+    })
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return memberSignature([JSON.stringify(canonical)]);
 }
 
 /** A row with its id filled in from its own parts -- what a tab builder pushes. */
@@ -1084,21 +1178,138 @@ export function visibleRows(tab: BrowseTab, view: ViewState): Int32Array {
 // the kind-neutral mechanism: no kind learns what a filter is.
 
 /** One constraint a grouped row was built under, as the row itself carries
- * it: the column's key and label, and the text the context cell shows. */
+ * it: the column's key and label, the text the context cell shows, and the
+ * filter itself. Field names and shapes are bundle wire format. */
 export interface FilterContextEntry {
   readonly key: string;
   readonly label: string;
   readonly constraint: string;
-  /** What the filtered column measured when the constraint was chosen, set
-   * when a Selected-tab switch moves the pin off it. "Max ≥ 500" on Load
-   * says nothing about Generation. `case` is the Case's NAME (the key a
-   * by-Case bucket's row id holds, which a rename in Contents leaves alone),
-   * not its id: ids are minted fresh on restore and a caption is not worth
-   * the remap. Field names are bundle wire format. */
-  readonly chosenOn?: {
-    readonly variable: string;
-    readonly unit: string;
-    readonly case?: string;
+  /** The filter as the tab held it, so a pin can test it again on its
+   * bucket's members now. `null` when it could not be stored or read back
+   * (a NaN bound would reach JSON as `null`, which means unbounded); absent
+   * on an entry from an older build, which saved only the text. */
+  readonly filter?: ColumnFilter | null;
+  /** What the filtered column measured when the constraint was chosen,
+   * stamped at freeze on every filter whose cells depend on the variable,
+   * and on the Hours: "Max ≥ 500" on Load says nothing about Generation, nor
+   * over July about the year. `case` is the Case's NAME (the key a by-Case
+   * bucket's row id holds, which a rename in Contents leaves alone), not its
+   * id: ids are minted fresh on restore, so a name needs no remap. Do not
+   * "fix" it to an id. `perUnit` is written only when the cells were
+   * "% of range"; `hours` only when an hour filter was set, absent meaning
+   * every hour. */
+  readonly chosenOn?: ChosenOn;
+}
+
+export interface ChosenOn {
+  readonly variable: string;
+  readonly unit: string;
+  readonly case?: string;
+  readonly perUnit?: true;
+  readonly hours?: ChosenHours;
+}
+
+const has = (value: object, key: string): boolean => Object.hasOwn(value, key);
+const onlyKeys = (value: object, keys: readonly string[]): boolean =>
+  Object.keys(value).every((key) => keys.includes(key));
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isBound = (value: unknown): value is number | null =>
+  value === null || (typeof value === 'number' && Number.isFinite(value));
+
+/** A saved column filter, read strictly: undefined for anything a tab could
+ * not have held. Restore reads every saved filter through it, since one that
+ * reaches `passes` unread can keep every row (an unknown kind) or throw (a
+ * numeric text). */
+export function readColumnFilter(value: unknown): ColumnFilter | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.kind === 'text') {
+    if (!onlyKeys(value, ['kind', 'text']) || typeof value.text !== 'string') return undefined;
+    return { kind: 'text', text: value.text };
+  }
+  if (value.kind === 'values') {
+    const values = value.values;
+    if (!onlyKeys(value, ['kind', 'values']) || !Array.isArray(values)) return undefined;
+    if (!values.every((entry) => typeof entry === 'string')) return undefined;
+    return { kind: 'values', values: values as string[] };
+  }
+  if (value.kind === 'range') {
+    if (!onlyKeys(value, ['kind', 'min', 'max']) || !has(value, 'min') || !has(value, 'max'))
+      return undefined;
+    if (!isBound(value.min) || !isBound(value.max)) return undefined;
+    return { kind: 'range', min: value.min, max: value.max };
+  }
+  return undefined;
+}
+
+const SEASONS: readonly string[] = SEASON_NAMES;
+const TOUS: readonly string[] = TOU_LABELS;
+const HOUR_KEYS = ['years', 'dates', 'hoursOfDay', 'daysOfWeek', 'seasons', 'tou'] as const;
+
+/** A non-empty array whose every entry passes: an empty one is unreadable,
+ * since a set field means some values and never none. */
+function listOf<T>(value: unknown, ok: (entry: unknown) => entry is T): T[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || !value.every(ok)) return undefined;
+  return value as T[];
+}
+const integerIn =
+  (lo: number, hi: number) =>
+  (entry: unknown): entry is number =>
+    Number.isInteger(entry) && (entry as number) >= lo && (entry as number) <= hi;
+const among =
+  (names: readonly string[]) =>
+  (entry: unknown): entry is string =>
+    typeof entry === 'string' && names.includes(entry);
+const isDayRun = (entry: unknown): entry is [number, number] =>
+  Array.isArray(entry) &&
+  entry.length === 2 &&
+  integerIn(0, YEAR_SLOT_DAYS - 1)(entry[0]) &&
+  integerIn(0, YEAR_SLOT_DAYS - 1)(entry[1]) &&
+  entry[0] <= entry[1];
+
+/** Saved hour filters, read strictly; undefined when any field is not one
+ * the rail could have set. */
+function readChosenHours(value: unknown): ChosenHours | undefined {
+  if (!isRecord(value) || !onlyKeys(value, HOUR_KEYS)) return undefined;
+  const fields: [string, unknown][] = [];
+  for (const key of HOUR_KEYS) {
+    if (!has(value, key)) continue;
+    const raw = value[key];
+    const read =
+      key === 'years'
+        ? listOf(raw, Number.isInteger as (entry: unknown) => entry is number)
+        : key === 'dates'
+          ? listOf(raw, isDayRun)
+          : key === 'hoursOfDay'
+            ? listOf(raw, integerIn(1, 24))
+            : key === 'daysOfWeek'
+              ? listOf(raw, integerIn(0, 6))
+              : key === 'seasons'
+                ? listOf(raw, among(SEASONS))
+                : listOf(raw, among(TOUS));
+    if (read === undefined) return undefined;
+    fields.push([key, read]);
+  }
+  if (fields.length === 0) return undefined;
+  return Object.fromEntries(fields) as ChosenHours;
+}
+
+/** A saved `chosenOn`, read strictly: undefined for any field this build
+ * would not have written. */
+export function readChosenOn(value: unknown): ChosenOn | undefined {
+  if (!isRecord(value)) return undefined;
+  if (!onlyKeys(value, ['variable', 'unit', 'case', 'perUnit', 'hours'])) return undefined;
+  if (typeof value.variable !== 'string' || typeof value.unit !== 'string') return undefined;
+  if (has(value, 'case') && typeof value.case !== 'string') return undefined;
+  if (has(value, 'perUnit') && value.perUnit !== true) return undefined;
+  const hours = has(value, 'hours') ? readChosenHours(value.hours) : undefined;
+  if (has(value, 'hours') && hours === undefined) return undefined;
+  return {
+    variable: value.variable,
+    unit: value.unit,
+    ...(typeof value.case === 'string' ? { case: value.case } : {}),
+    ...(value.perUnit === true ? { perUnit: true as const } : {}),
+    ...(hours ? { hours } : {}),
   };
 }
 
@@ -1110,6 +1321,10 @@ export interface CaseNames {
   labelOfName(name: string): string;
 }
 
+/** The Hours column's key: variable-free, yet its count is the Case's and
+ * the hour filter's, so a filter on it is stamped like a stat's. */
+const HOURS_KEY = 'stat.n';
+
 /** Whether a filter on this column depends on the variable shown: the stats
  * do; a list attribute, a group count and the hour count do not. By key,
  * so pins frozen before `chosenOn` existed are judged the same way. */
@@ -1120,21 +1335,34 @@ export function dependsOnVariable(key: string): boolean {
 
 /** A frozen constraint as the pin now reads it: with what it was chosen on
  * when that is no longer what the pin shows. One text for the legend, the
- * Selected tab and its CSV. */
+ * Selected tab and its CSV. A filter whose cells do not depend on the
+ * variable (the Hours) names only the Case it was chosen in. Given the hours
+ * shown, it names the hours the filter was chosen over when they differ, so
+ * a member showing a Max below its bound has its reason on the row. */
 export function pinnedConstraint(
   entry: FilterContextEntry,
   ref: Pick<BrowseRowRef, 'variable' | 'unit' | 'caseId'>,
   cases: CaseNames,
+  shown?: Filters,
 ): string {
-  const chosen = entry.chosenOn;
+  // Read, not trusted: a bundle's `chosenOn` reaches here as it was saved.
+  const chosen = readChosenOn(entry.chosenOn);
   if (!chosen) return entry.constraint;
   const parts: string[] = [];
   if (chosen.case !== undefined && chosen.case !== cases.nameOf(ref.caseId)) {
     parts.push(`in ${cases.labelOfName(chosen.case)}`);
   }
-  if (chosen.variable !== ref.variable) parts.push(`on ${chosen.variable}`);
-  if (chosen.unit !== ref.unit && (chosen.unit === '%' || ref.unit === '%')) {
-    parts.push(`in ${chosen.unit}`);
+  if (dependsOnVariable(entry.key)) {
+    if (chosen.variable !== ref.variable) parts.push(`on ${chosen.variable}`);
+    if (chosen.unit !== ref.unit && (chosen.unit === '%' || ref.unit === '%')) {
+      parts.push(`in ${chosen.unit}`);
+    }
+  }
+  // An entry an older build stamped carries no filter, and its hours were
+  // never recorded, so nothing is said about them.
+  if (shown && entry.filter !== undefined) {
+    const hours = filtersOfChosen(chosen.hours);
+    if (filtersKey(hours) !== filtersKey(shown)) parts.push(`over ${filtersLabel(hours)}`);
   }
   return parts.length === 0 ? entry.constraint : `${entry.constraint} (chosen ${parts.join(', ')})`;
 }
@@ -1277,14 +1505,37 @@ export function builtView(tab: BrowseTab, view: ViewState): ViewState {
  * post-pass skips them. `base` is the ungrouped tab. A filter on a
  * grouped-only column stays with the post-pass.
  */
-export function carryFilterContext(tab: BrowseTab, base: BrowseTab, view: ViewState): BrowseTab {
+export function carryFilterContext(
+  tab: BrowseTab,
+  base: BrowseTab,
+  view: ViewState,
+  shown?: Filters,
+  cases?: Pick<CaseNames, 'nameOf'>,
+): BrowseTab {
   const consumed = activeFilters(base, view);
   if (consumed.length === 0) return tab;
   const context: FilterContextEntry[] = consumed.map(({ column, filter }) => ({
     key: column.key,
     label: column.label,
     constraint: filterConstraint(filter, column),
+    filter: readColumnFilter(filter) ?? null,
   }));
+  const hours = shown ? chosenHoursOf(shown) : undefined;
+  /** Each filter with what it was chosen on in this row's Case: the rows of
+   * one grouped tab sit in different Cases. */
+  const stampedFor = (row: BrowseRowRef): FilterContextEntry[] => {
+    const caseName = cases?.nameOf(row.caseId);
+    const chosenOn: ChosenOn = {
+      variable: row.variable,
+      unit: row.unit,
+      ...(caseName !== undefined ? { case: caseName } : {}),
+      ...(row.perUnit ? { perUnit: true as const } : {}),
+      ...(hours ? { hours } : {}),
+    };
+    return context.map((entry) =>
+      dependsOnVariable(entry.key) || entry.key === HOURS_KEY ? { ...entry, chosenOn } : entry,
+    );
+  };
   const contextColumns: BrowseColumn[] = context.map((entry) => ({
     // Prefixed: grouping BY a filtered column puts that column's key on the
     // grouped tab already.
@@ -1297,7 +1548,15 @@ export function carryFilterContext(tab: BrowseTab, base: BrowseTab, view: ViewSt
   }));
   return {
     ...tab,
-    rows: tab.rows.map((row) => ({ ...row, filterContext: context })),
+    // A bucket's label loses its count, which went stale with the next list;
+    // its id is rebuilt on the filters it now carries.
+    rows: tab.rows.map((row) =>
+      withRowId({
+        ...row,
+        ...(relabels(row) ? { label: row.groupValue } : {}),
+        filterContext: stampedFor(row),
+      }),
+    ),
     columns: [...tab.columns, ...contextColumns],
     consumedFilters: new Set(consumed.map(({ column }) => column.key)),
   };
@@ -1350,6 +1609,34 @@ export interface SavedCalculationPin {
   readonly calculation: number;
   readonly perUnit?: true;
   readonly color: string;
+}
+
+/** A narrowed bucket reads as its value alone: it freezes no member count.
+ * A by-Case bucket's label is read through `rowSubject`'s prefix rule. */
+function relabels(ref: Pick<BrowseRowRef, 'groupBy' | 'groupValue' | 'members'>): boolean {
+  return (
+    ref.groupBy !== undefined &&
+    ref.groupBy !== CASE_GROUP_BY &&
+    ref.members !== undefined &&
+    typeof ref.groupValue === 'string'
+  );
+}
+
+/** A saved filter context with every entry's filter and stamp read: an
+ * entry carrying one this build cannot read keeps `filter: null`, so the pin
+ * draws its stored members rather than test a broken filter. */
+function readContext(context: unknown): FilterContextEntry[] | undefined {
+  // A context that is not a list is dropped: the pin draws its stored
+  // members, as an unfiltered frozen group does.
+  if (!Array.isArray(context)) return undefined;
+  return context.map((entry) => {
+    const object = entryOf(entry);
+    // A filter is there but unreadable: the pin draws its stored members.
+    if (!object) return { key: '', label: '', constraint: '', filter: null };
+    const badFilter = has(object, 'filter') && readColumnFilter(object.filter) === undefined;
+    const badStamp = has(object, 'chosenOn') && readChosenOn(object.chosenOn) === undefined;
+    return (badFilter || badStamp ? { ...object, filter: null } : entry) as FilterContextEntry;
+  });
 }
 
 /** Drop the fields a restore rebuilds, so a saved ref cannot carry them. */
@@ -1412,9 +1699,22 @@ export function restorePins(
     }
     const casePin = pin as SavedCasePin;
     const owner = cases[casePin.case];
-    if (!owner || casePin.ref?.kind === CALC_KIND) continue;
-    const ref = { ...casePin.ref, caseId: owner.id };
-    out.push({ ref: withRowId(ref), color: casePin.color });
+    if (!owner || !isRecord(casePin.ref) || casePin.ref.kind === CALC_KIND) continue;
+    // Fields replaced in place, so a re-save writes them in their saved order.
+    const ref: Record<string, unknown> = { ...casePin.ref, caseId: owner.id };
+    // Members that are not a list of entities draw none, never the whole
+    // group; a narrowed pin's filters are then not tested either, so it
+    // draws that empty list and says its filter could not be read.
+    const badMembers = has(ref, 'members') && readMembers(ref.members) === undefined;
+    if (badMembers) ref.members = [];
+    if (has(ref, 'filterContext')) {
+      const context = readContext(ref.filterContext);
+      if (context === undefined) delete ref.filterContext;
+      else ref.filterContext = badMembers ? context.map((e) => ({ ...e, filter: null })) : context;
+    }
+    const read = ref as unknown as BrowseRowRef;
+    if (relabels(read)) ref.label = read.groupValue;
+    out.push({ ref: withRowId(read), color: casePin.color });
   }
   return out;
 }

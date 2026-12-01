@@ -6,6 +6,7 @@
 
 import rulesData from '../../../data/area/aggregation-rules.json' with { type: 'json' };
 import { scaleOf, scalesOf } from '../../series/scales';
+import { anyGroupSubtracts } from './groupings';
 import type { ColumnRule } from './types';
 
 const byCanonical = new Map<string, ColumnRule>();
@@ -133,10 +134,13 @@ export function ruleFor(canonical: string): ColumnRule | undefined {
 export function combinesAcrossAreas(
   variable: string,
   holders: readonly { readonly metrics?: readonly string[] }[],
+  /** False for the Case bucket, which no group's subtraction reaches. */
+  authored = true,
 ): boolean {
   const rule = ruleFor(variable);
   if (rule?.series === 'SUM') return true;
   if (rule?.series !== 'WEIGHTED_MEAN' || !rule.weight) return false;
+  if (authored && anyGroupSubtracts()) return false;
   const weight = rule.weight;
   return holders.every((table) => table.metrics?.includes(weight) === true);
 }
@@ -149,6 +153,12 @@ export function combinesAcrossAreas(
 export function withheldFromGroups(variable: string): string | undefined {
   const rule = ruleFor(variable);
   if (rule?.series !== 'WEIGHTED_MEAN' || !rule.weight) return undefined;
+  if (anyGroupSubtracts()) {
+    return (
+      `Area Groups does not offer "${variable}": a group subtracts an area, and a mean ` +
+      `weighted by a negative ${rule.weight} is not a ${rule.unit}.`
+    );
+  }
   return (
     `Area Groups does not offer "${variable}": its group mean is weighted by ` +
     `"${rule.weight}", which is not in the same Area table in every Case that has it.`

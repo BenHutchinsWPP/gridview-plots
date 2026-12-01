@@ -21,6 +21,7 @@ const {
   editorCsvShape,
   adoptGeneratorGroups,
   chosenGroupMapping,
+  coefficientsOfGroup,
   clearGeneratorGroups,
   exportGeneratorGroups,
   generatorGroupNames,
@@ -707,10 +708,299 @@ function reset() {
   }
   assert.deepEqual(
     EDITOR_CSV_HEADERS,
-    [editorCsvShape(false).columns, editorCsvShape(true).columns],
-    'the classifier is told both shapes the editor writes',
+    [
+      editorCsvShape(false).columns,
+      editorCsvShape(true).columns,
+      editorCsvShape(false, true).columns,
+      editorCsvShape(true, true).columns,
+    ],
+    'the classifier is told every shape the editor writes, the plain ones first',
   );
   ok("the generator editor's saved file, either shape, is a groupings drop that reloads");
+}
+
+// ----------------------------------------------------- the factor on a member
+
+const SIGN_MAPPING = {
+  key: { by: 'name', nameColumn: 'Unit' },
+  groupColumn: 'Injection Group',
+  directionColumn: 'Sign',
+};
+
+{
+  reset();
+  const file = [
+    'Unit,Injection Group,Sign',
+    'SYN-WIND-1,River SYN,subtracted',
+    'SYN-HYDRO-2,River SYN,-1',
+    'SYN-GAS-3,River SYN,reversed',
+    'SYN-SOLAR-4,River SYN,',
+    'SYN-WIND-1,Plant SYN,added',
+  ].join('\n');
+  const plan = planGeneratorGroups(file, SIGN_MAPPING, generatorKeyIndex(LIST));
+  assert.deepEqual([...plan.reversed.get('River SYN')], ['SYN-WIND-1', 'SYN-HYDRO-2', 'SYN-GAS-3']);
+  assert.equal(plan.reversed.has('Plant SYN'), false);
+  assert.equal(plan.reversedCount, 3);
+  assert.deepEqual(plan.refusals, []);
+  loadGeneratorGroups(file, SIGN_MAPPING, generatorKeyIndex(LIST));
+  assert.deepEqual(
+    [...coefficientsOfGroup('River SYN')],
+    [
+      ['SYN-WIND-1', -1],
+      ['SYN-HYDRO-2', -1],
+      ['SYN-GAS-3', -1],
+      ['SYN-SOLAR-4', 1],
+    ],
+  );
+  assert.deepEqual([...coefficientsOfGroup('Plant SYN')], [['SYN-WIND-1', 1]]);
+  assert.deepEqual(unitsInGroup('River SYN').length, 4, 'the name list keeps its order');
+  ok('a Sign column reads subtracted, -1, reversed and blank; the map holds each unit its factor');
+}
+
+{
+  reset();
+  const file = [
+    'Unit,Injection Group,Sign',
+    'SYN-WIND-1,River SYN,subtracted',
+    'SYN-HYDRO-2,River SYN,sideways',
+    'SYN-WIND-1,River SYN,added',
+    'SYN-GAS-3,River SYN,added',
+  ].join('\n');
+  const plan = planGeneratorGroups(file, SIGN_MAPPING, generatorKeyIndex(LIST));
+  assert.equal(plan.refusals.length, 2);
+  assert.match(plan.refusals[0].reason, /"sideways" is not a direction/);
+  assert.match(plan.refusals[1].reason, /both signs/);
+  assert.equal(plan.refusals[1].rows, 1);
+  assert.deepEqual([...plan.members.get('River SYN')], ['SYN-WIND-1', 'SYN-GAS-3']);
+  assert.deepEqual([...plan.reversed.get('River SYN')], ['SYN-WIND-1'], 'the first row keeps it');
+  assert.equal(plan.reversedCount, 1);
+  ok('an unknown cell is refused and counted; a pair given both signs keeps the first row');
+}
+
+{
+  reset();
+  // A repeat with the same sign is still one member.
+  const file = ['Unit,Injection Group,Sign', 'SYN-WIND-1,G,-1', 'SYN-WIND-1,G,subtracted'].join(
+    '\n',
+  );
+  const plan = planGeneratorGroups(file, SIGN_MAPPING, generatorKeyIndex(LIST));
+  assert.deepEqual(plan.refusals, []);
+  assert.equal(plan.reversedCount, 1);
+  ok('a repeat with the same sign is no refusal');
+}
+
+{
+  reset();
+  // No direction column in the mapping: a Sign header changes nothing.
+  const file = ['Unit,Injection Group,Sign', 'SYN-WIND-1,G,subtracted'].join('\n');
+  const plan = planGeneratorGroups(file, NAME_MAPPING, generatorKeyIndex(LIST));
+  assert.equal(plan.reversed.size, 0);
+  assert.equal(plan.reversedCount, 0);
+  assert.throws(
+    () => planGeneratorGroups(file, { ...NAME_MAPPING, directionColumn: 'Missing' }, undefined),
+    /"Missing" column/,
+  );
+  ok('with no direction column mapped every member is added, and a missing one refuses the file');
+}
+
+{
+  reset();
+  const file = [
+    'Bus Number,Unit,Group,Sign',
+    '101,1,River SYN,added',
+    '101,9,River SYN,subtracted',
+    '101,8,River SYN,added',
+    'abc,1,Plant SYN,added',
+  ].join('\n');
+  const mapping = { ...PAIR_MAPPING, directionColumn: 'Sign' };
+  loadGeneratorGroups(file, mapping, generatorKeyIndex(LIST));
+  assert.equal(unresolvedMembershipRows().length, 2);
+  assert.equal(unresolvedMembershipRows()[0].direction, 'reversed');
+  assert.equal('direction' in unresolvedMembershipRows()[1], false);
+  assert.deepEqual(exportGeneratorGroups().mapping, mapping, 'the direction column is provenance');
+  adoptGeneratorGroups(JSON.parse(JSON.stringify(exportGeneratorGroups())));
+  assert.equal(chosenGroupMapping().directionColumn, 'Sign');
+  assert.equal(unresolvedMembershipRows()[0].direction, 'reversed');
+  ok('a kept (bus, unit) row carries its sign through load, export and adopt');
+}
+
+{
+  reset();
+  setGeneratorMembership(
+    new Map([['River SYN', ['SYN-WIND-1', 'SYN-HYDRO-2']]]),
+    [],
+    new Map([
+      ['River SYN', new Set(['SYN-HYDRO-2', 'SYN-NOT-A-MEMBER'])],
+      ['Gone', new Set(['SYN-WIND-1'])],
+    ]),
+  );
+  assert.deepEqual(exportGeneratorGroups().reversed, [['River SYN', ['SYN-HYDRO-2']]]);
+  // The frozen list: a key the map lacks counts +1; the map's sign rules.
+  assert.deepEqual(
+    [...coefficientsOfGroup('River SYN', ['SYN-HYDRO-2', 'SYN-WIND-1', 'SYN-GONE'])],
+    [
+      ['SYN-HYDRO-2', -1],
+      ['SYN-WIND-1', 1],
+      ['SYN-GONE', 1],
+    ],
+  );
+  assert.deepEqual([...coefficientsOfGroup('No such group', ['SYN-X'])], [['SYN-X', 1]]);
+  setGeneratorMembership(new Map([['River SYN', ['SYN-WIND-1']]]));
+  assert.equal('reversed' in exportGeneratorGroups(), false, 'a re-set clears the old signs');
+  ok('the editor setter keeps only pairs that name members; a frozen key the map lacks is +1');
+}
+
+{
+  const unsigned = editorCsvShape(true);
+  const signed = editorCsvShape(true, true);
+  const plain = editorCsvShape(false, true);
+  assert.deepEqual(signed.columns, ['Name', BUS_ID_COLUMN, UNIT_ID_COLUMN, 'Grouping', 'Sign']);
+  assert.deepEqual(plain.columns, ['Name', 'Grouping', 'Sign']);
+  assert.deepEqual(signed.row('SYN-WIND-1', { bus: '101', unit: '1' }, 'G', 'reversed'), [
+    'SYN-WIND-1',
+    '101',
+    '1',
+    'G',
+    'subtracted',
+  ]);
+  assert.deepEqual(signed.row('SYN-WIND-1', undefined, 'G'), ['SYN-WIND-1', '', '', 'G', 'added']);
+  assert.deepEqual(signed.keptRow('101', '9', 'G', 'reversed'), [
+    '',
+    '101',
+    '9',
+    'G',
+    'subtracted',
+  ]);
+  assert.throws(() => unsigned.keptRow('101', '9', 'G', 'reversed'), /no Sign column/);
+  assert.throws(() => unsigned.row('SYN-WIND-1', undefined, 'G', 'reversed'), /no Sign column/);
+  assert.deepEqual(unsigned.keptRow('101', '9', 'G', 'forward'), ['', '101', '9', 'G']);
+  assert.deepEqual(plain.row('SYN-WIND-1', undefined, 'G', 'reversed'), [
+    'SYN-WIND-1',
+    'G',
+    'subtracted',
+  ]);
+
+  // The signed file reads back through its own mapping, kept row included.
+  reset();
+  const text = [
+    signed.columns.join(','),
+    signed.row('SYN-WIND-1', { bus: '101', unit: '1' }, 'G', 'reversed').join(','),
+    signed.keptRow('101', '9', 'G', 'reversed').join(','),
+    signed.keptRow('101', '8', 'G').join(','),
+  ].join('\n');
+  const name = {
+    key: { by: 'name', nameColumn: 'Name' },
+    groupColumn: 'Grouping',
+    directionColumn: 'Sign',
+  };
+  const pair = {
+    key: { by: 'bus-unit', busColumn: BUS_ID_COLUMN, unitColumn: UNIT_ID_COLUMN },
+    groupColumn: 'Grouping',
+    directionColumn: 'Sign',
+  };
+  const index = generatorKeyIndex(LIST);
+  const planned = planGeneratorGroups(text, pair, index);
+  assert.deepEqual(
+    planned.kept.map((row) => row.direction),
+    ['reversed', undefined],
+  );
+  assert.equal(planned.reversedCount, 2, 'the member and the kept row');
+  assert.deepEqual([...planned.reversed.get('G')], ['SYN-WIND-1']);
+  assert.ok(planGeneratorGroups(text, name, index).reversed.get('G'), 'the name column reads too');
+
+  const { classify } = await import('../src/detect.ts');
+  for (const columns of [signed.columns, plain.columns]) {
+    const verdict = classify(
+      new TextEncoder().encode(`${columns.join(',')}\nSYN-WIND-1,G\n`),
+      'x.csv',
+    );
+    assert.equal(verdict.kind, 'groupings', verdict.reason);
+    assert.ok(verdict.writtenBy.includes('generator'));
+    assert.ok(!verdict.writtenBy.includes('interface'), "never Interface's `Direction` header");
+  }
+  ok("the signed editor shape writes every row's sign cell, kept rows included, and reads back");
+}
+
+{
+  reset();
+  // A name the loaded list does not carry is kept in the map with its sign.
+  const file = [
+    'Unit,Injection Group,Sign',
+    'SYN-NOT-LISTED,G,subtracted',
+    'SYN-WIND-1,G,added',
+  ].join('\n');
+  const plan = planGeneratorGroups(file, SIGN_MAPPING, generatorKeyIndex(LIST));
+  assert.equal(plan.unresolved, 1);
+  assert.deepEqual([...plan.reversed.get('G')], ['SYN-NOT-LISTED']);
+  assert.equal(plan.reversedCount, 1);
+  ok('a subtracted name the loaded list lacks keeps its sign');
+}
+
+{
+  // The editor's Save, as `showGeneratorGroupEditor` states it: the model
+  // decides whether the Sign column exists, and the shape writes header, rows
+  // and kept rows from that one answer. A kept (bus, unit) row that
+  // subtracts is outside the model, so only `extraSigned` can carry it.
+  const { MembershipModel } = await import('../src/ui/membership-model.ts');
+  const save = (model, kept) =>
+    model.toCsv(
+      (signed) => editorCsvShape(true, signed).columns.join(','),
+      (unit, group, marked, signed) =>
+        editorCsvShape(true, signed).row(
+          unit,
+          { bus: '101', unit: unit === 'SYN-WIND-1' ? '1' : '2' },
+          group,
+          marked ? 'reversed' : 'forward',
+        ),
+      (signed) =>
+        kept.map((row) =>
+          editorCsvShape(true, signed).keptRow(
+            row.busId,
+            row.unitId,
+            row.group,
+            row.direction ?? 'forward',
+          ),
+        ),
+      {
+        optional: true,
+        extraSigned: kept.some((row) => row.direction === 'reversed'),
+      },
+    );
+  const kept = (direction) => [
+    { group: 'G', busId: '101', unitId: '9', reason: 'x', ...(direction ? { direction } : {}) },
+  ];
+  const pair = {
+    key: { by: 'bus-unit', busColumn: BUS_ID_COLUMN, unitColumn: UNIT_ID_COLUMN },
+    groupColumn: 'Grouping',
+    directionColumn: 'Sign',
+  };
+  const index = generatorKeyIndex(LIST);
+
+  const bare = new MembershipModel(new Map([['G', ['SYN-WIND-1']]]));
+  assert.equal(
+    save(bare, kept()),
+    editorCsvShape(true).columns.join(',') + '\nSYN-WIND-1,101,1,G\n,101,9,G\n',
+    'nothing subtracted: the file an unsigned build wrote',
+  );
+
+  const onlyKept = save(bare, kept('reversed'));
+  const planned = planGeneratorGroups(onlyKept, pair, index);
+  assert.deepEqual(
+    planned.kept.map((row) => row.direction),
+    ['reversed'],
+    "a kept row's -1 survives a file that marks nothing else",
+  );
+  assert.equal(planned.reversed.size, 0);
+
+  const marked = new MembershipModel(new Map([['G', ['SYN-WIND-1', 'SYN-HYDRO-2']]]), undefined, [
+    ['G', 'SYN-HYDRO-2'],
+  ]);
+  const both = planGeneratorGroups(save(marked, kept('reversed')), pair, index);
+  assert.deepEqual([...both.reversed.get('G')], ['SYN-HYDRO-2']);
+  assert.equal(both.kept[0].direction, 'reversed');
+  ok(
+    'the editor save writes the Sign column only when a member or a kept row subtracts, and reads back',
+  );
 }
 
 console.log(`\n${checks} checks passed.`);

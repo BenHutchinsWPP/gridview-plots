@@ -68,7 +68,18 @@ function bundle(restoredCases, extra = {}) {
 }
 
 /** A loaded study, a fake host over it and the list of what the host did. */
-function setup({ read, load, download, save, attachThrowsOn, throwIn = [], contents } = {}) {
+function setup({
+  read,
+  load,
+  download,
+  save,
+  attachThrowsOn,
+  throwIn = [],
+  contents,
+  onAdopt,
+  onRestoreView,
+  onAdoptLookups,
+} = {}) {
   const store = new CaseStore();
   const calcStore = createCalculationStore();
   const old = store.createCase('SAMPLE_old');
@@ -145,17 +156,20 @@ function setup({ read, load, download, save, attachThrowsOn, throwIn = [], conte
     restoreView: (loaded, made) => {
       calls.push({ restoreView: made });
       fail('restoreView');
+      onRestoreView?.(loaded, made);
       return restoreCalculations(loaded.calculations ?? [], made, calcStore, KINDS).warnings;
     },
     adoptGroups: (loaded, named, taken) => {
       calls.push('adoptGroups');
       taken.add('groups:area');
       fail('adoptGroups');
+      onAdopt?.(loaded);
       return [`groups from ${named.inline}`];
     },
     adoptLookups: () => {
       calls.push('adoptLookups');
       fail('adoptLookups');
+      onAdoptLookups?.();
     },
     lookupSources: () => ['SAMPLE_list.csv'],
   };
@@ -383,6 +397,23 @@ await check('both restore paths adopt one session, in one order, by the Cases ma
     'restore',
   ]);
   assert.deepEqual(orders[1], orders[0], 'Load… adopts exactly what a dropped bundle does');
+});
+
+await check("both restore paths hand the host the bundle's groupings CSV unchanged", async () => {
+  const signed =
+    'Name,Grouping,Sign\nSAMPLE_AREA_1,SAMPLE_ZONE_N,added\nSAMPLE_AREA_2,SAMPLE_ZONE_N,subtracted\n';
+  const saved = () => bundle([savedCase('SAMPLE_a', [AREA])], { groupings: signed });
+  for (const path of ['file', 'load']) {
+    let handed;
+    const { flow } = setup({
+      read: saved,
+      load: saved,
+      onAdopt: (loaded) => (handed = loaded.groupings),
+    });
+    if (path === 'file') await flow.restoreBundleFile(file('SAMPLE.gvmb'));
+    else await flow.loadAll();
+    assert.equal(handed, signed, `${path}: the CSV reaches the host as saved`);
+  }
 });
 
 await check('a step that fails after the swap is said, and the restore still lands', async () => {
@@ -624,5 +655,173 @@ await check('an unreadable Calculation is written back as saved by the same save
   const saved = calls.find((call) => call.download).contents.calculations;
   assert.deepEqual(saved.entries, [raw]);
 });
+
+await check(
+  'a narrowed pin restored before its list arrives is repaired when the list lands',
+  async () => {
+    const { createBrowseWiring } = await import('../src/app/browse-wiring.ts');
+    const { createBrowseScopes } = await import('../src/app/browse-scope.ts');
+    const { buildGeneratorTab } = await import('../src/tables/generator/ui/browse.ts');
+    const { buildLookup } = await import('../src/lookups/parse.ts');
+    const { savePins, restorePins, carryFilterContext, keptRowKeys, withoutEmptyRows } =
+      await import('../src/ui/browse-model.ts');
+    const { resolveDraws } = await import('../src/app/draw.ts');
+    const { createSeriesPool } = await import('../src/series/pool.ts');
+    const { YEAR_SLOT_HOURS: H } = await import('../src/model/calendar.ts');
+
+    const EVERY_HOUR = {
+      years: null,
+      dates: null,
+      hoursOfDay: null,
+      daysOfWeek: null,
+      seasons: null,
+      tou: null,
+    };
+    const NAMES = ['SAMPLE_G1', 'SAMPLE_G2', 'SAMPLE_G3', 'SAMPLE_G4'];
+    const QUANTITY = 'Generation (MWh)';
+    const table = () => {
+      const cube = new Float32Array(NAMES.length * H);
+      [1, 2, 4, 8].forEach((level, i) => cube.fill(level, i * H, (i + 1) * H));
+      return {
+        cube,
+        presence: new Uint8Array(NAMES.length).fill(1),
+        generators: NAMES,
+        tou: new Uint8Array(H),
+        sourceColumns: NAMES,
+        firstYear: 2035,
+        numYears: 1,
+        quantity: QUANTITY,
+      };
+    };
+    const listOf = (areas) =>
+      buildLookup({
+        entity: 'generator',
+        keyColumn: 'Name',
+        columns: ['Name', 'FuelType', 'Area Name'],
+        rows: new Map(NAMES.map((name, i) => [name, [name, i === 2 ? 'WIND' : 'GAS', areas[i]]])),
+        sources: [],
+      });
+    const A1 = 'SAMPLE_AREA_1';
+    const A2 = 'SAMPLE_AREA_2';
+
+    // The pin as frozen in a study whose GAS units in SAMPLE_AREA_1 are G1, G4.
+    const live = new CaseStore();
+    const liveCase = live.createCase('SAMPLE_2035');
+    const slot = { kind: 'generator', variant: QUANTITY };
+    live.attachTable(liveCase.id, slot, table());
+    const liveViews = createCaseViews(live);
+    const frozenList = listOf([A1, A2, A1, A1]);
+    const scope = createBrowseScopes().scope(
+      liveViews.generatorRows(),
+      'generator',
+      [liveCase.id],
+      EVERY_HOUR,
+      new Map([[liveCase.id, { name: liveCase.name, label: liveCase.name }]]),
+    );
+    const input = { tables: scope.tables, list: frozenList, areas: null };
+    const base = withoutEmptyRows(buildGeneratorTab(input));
+    const view = {
+      sort: null,
+      filters: new Map([['list.Area Name', { kind: 'values', values: [A1] }]]),
+      groupBy: 'list.FuelType',
+    };
+    const grouped = buildGeneratorTab({
+      ...input,
+      groupBy: 'list.FuelType',
+      keep: keptRowKeys(base, view),
+    });
+    const gas = carryFilterContext(grouped, base, view, undefined, liveViews.caseNames).rows.find(
+      (row) => row.groupValue === 'GAS',
+    );
+    assert.deepEqual(gas.members, ['SAMPLE_G1', 'SAMPLE_G4']);
+    const pins = savePins([{ ref: gas, color: '#123456' }], [liveCase.id]);
+
+    // The restore: the view (pins) first, the lists second.
+    const { freshnessKey } = await import('../src/app/render-frame.ts');
+    const { adoptLookups, allLookups, clearLookups, lookupFor } =
+      await import('../src/lookups/store.ts');
+    clearLookups();
+    const seen = [];
+    let wiring;
+    let views;
+    const drawn = (made) => {
+      const ref = restorePins(pins, made)[0].ref;
+      const result = wiring.pinMembers(ref);
+      const [line] = resolveDraws(
+        {
+          filters: EVERY_HOUR,
+          caseLabel: views.caseLabel,
+          caseNames: views.caseNames,
+          areaCases: () => [],
+          interfaceRows: () => [],
+          busRows: () => [],
+          generatorRows: views.generatorRows,
+          busNames: () => new Map(),
+          busKv: () => null,
+          interfaceRange: () => ({}),
+          narrowedMembers: wiring.pinMembers,
+          lines: createSeriesPool(),
+        },
+        [{ ref, color: '#000', dashed: false }],
+      );
+      return { result, line };
+    };
+    let environment;
+    environment = setup({
+      read: () =>
+        bundle(
+          [
+            {
+              id: 'saved-a',
+              name: 'SAMPLE_2035',
+              tables: new Map([[JSON.stringify(slot), { key: slot, data: table() }]]),
+            },
+          ],
+          { pins, lookups: new Map([['generatorlist', { rowCount: 4, entity: 'generator' }]]) },
+        ),
+      onRestoreView: (_loaded, made) => {
+        views = createCaseViews(environment.store);
+        wiring = createBrowseWiring({
+          views,
+          browse: createBrowseScopes(),
+          query: () => ({ cases: [], filters: EVERY_HOUR }),
+          pinRevision: () =>
+            freshnessKey({
+              lookups: allLookups(),
+              groupingsRev: 0,
+              generatorGroupsRev: 0,
+              busGroupsRev: 0,
+              interfaceGroupsRev: 0,
+              calculations: 0,
+              limits: { shared: undefined, cases: new Map() },
+            }),
+          areaMemberships: () => new Map(),
+          generatorMemberships: () => new Map(),
+          busMemberships: () => new Map(),
+          lookupFor,
+          interfaceRange: () => ({}),
+          calculations: () => [],
+        });
+        seen.push(drawn(made));
+      },
+      onAdoptLookups: () => {
+        // The list arrives with another area for G2 and G4 than the pin saw.
+        adoptLookups([['generatorlist', listOf([A1, A1, A1, A2])]]);
+        seen.push(drawn(environment.store.listCases()));
+      },
+    });
+    const noted = await environment.flow.restoreBundleFile(file('SAMPLE.gvmb'));
+    assert.equal(seen.length, 2, noted.join(' | '));
+    const [first, last] = seen;
+    assert.deepEqual(first.result.members, ['SAMPLE_G1', 'SAMPLE_G4'], 'the saved members');
+    assert.match(first.result.fallback, /GeneratorList is not loaded/, 'and why');
+    assert.equal(first.result.entry, 0);
+    assert.equal(first.line.values, null, 'and the bucket cannot be summed without its list');
+    assert.equal(last.result.fallback, undefined);
+    assert.deepEqual(last.result.members, ['SAMPLE_G1', 'SAMPLE_G2'], 'the bucket now');
+    assert.equal(last.line.values[0], 3, 'G1 + G2: 1 + 2, drawn after the last step');
+    clearLookups();
+  },
+);
 
 console.log(`\n${passed} save/restore checks passed.`);

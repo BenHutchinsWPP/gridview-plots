@@ -9,7 +9,9 @@
 //   * `perUnit` ("% of range", `src/series/range.ts`): a power quantity
 //     (MW/MWh) divides by GeneratorList's `PSSEMaxCap(MW)` / `PSSEMinCap(MW)`;
 //     a group by its members' summed caps, over the members it summed. Any
-//     other unit, or a unit with no cap listed, divides by its own peak. A
+//     other unit, or a unit with no cap listed, divides by its own peak. An
+//     authored group's subtracted unit flips its caps (−min above, −max
+//     below); a group whose summed upper cap is ≤ 0 has no % of range. A
 //     group's power needs the list: with none it is refused, as on the
 //     Generator Groups tab, rather than divided by its peak.
 
@@ -26,19 +28,21 @@ import type { CaseSeries } from '../../ui/charts';
 import { applyMask, buildSeries, isAllZero, quantiles, stats } from './kernels';
 import { spatialOf, spatialRefusal, unitOf } from './rules';
 import { lookupFor } from '../../lookups/store';
-import { bucketLabelFor, reduceMembers, reduceSingleBucket } from '../../lookups/reduce';
+import { bucketLabelFor, reduceSignedMembers, reduceSingleBucket } from '../../lookups/reduce';
 import { cellValue } from '../../lookups/merge';
-import { GENERATOR_GROUP_BY, unitsInGroup } from './groups';
+import { GENERATOR_GROUP_BY, coefficientsOfGroup, unitsInGroup } from './groups';
 import { derivedAttribute } from './derived';
 import type { GeneratorTable } from './types';
 import { PERCENT, normalizeToRange, rangeLabel, type RangeLimits } from '../../series/range';
 import type { LookupTable } from '../../lookups/types';
 import { GENERATOR_LIST } from '../../lookups/schema';
+import { formatNumber } from '../../ui/chart-format';
 
 /** What this kind's group members are called when counted (`14 units`). */
 export const MEMBER_NOUN = { one: 'unit', many: 'units' };
 
 export const MAX_CAP_COLUMN = 'PSSEMaxCap(MW)';
+export const MIN_CAP_COLUMN = 'PSSEMinCap(MW)';
 /** How many capless units a note names before it counts the rest. */
 const CAPLESS_SHOWN = 5;
 
@@ -54,7 +58,7 @@ function capColumnsOf(lookup: LookupTable | undefined) {
     const index = lookup?.byName.get(name);
     return index === undefined || !lookup ? undefined : lookup.columns[index];
   };
-  return { max: column(MAX_CAP_COLUMN), min: column('PSSEMinCap(MW)') };
+  return { max: column(MAX_CAP_COLUMN), min: column(MIN_CAP_COLUMN) };
 }
 
 /** Whether a list row states a usable max cap (> 0). */
@@ -62,6 +66,24 @@ export function hasMaxCap(lookup: LookupTable | undefined, row: number | undefin
   const { max } = capColumnsOf(lookup);
   const cap = row !== undefined && max ? cellValue(max, row) : null;
   return typeof cap === 'number' && cap > 0;
+}
+
+/** Whether a list row states a numeric min cap. */
+export function hasMinCap(lookup: LookupTable | undefined, row: number | undefined): boolean {
+  const { min } = capColumnsOf(lookup);
+  const cap = row !== undefined && min ? cellValue(min, row) : null;
+  return typeof cap === 'number' && !Number.isNaN(cap);
+}
+
+/** Whether a summed unit leaves a cap out of the divisor: an added unit
+ * needs a max cap above 0, a subtracted one a numeric min cap (above) and a
+ * max cap above 0 (below). */
+export function lacksCap(
+  lookup: LookupTable | undefined,
+  row: number | undefined,
+  sign: 1 | -1,
+): boolean {
+  return sign === 1 ? !hasMaxCap(lookup, row) : !hasMinCap(lookup, row) || !hasMaxCap(lookup, row);
 }
 
 /** Why a group's power has no "% of range" without the list. Falling back
@@ -73,45 +95,109 @@ export function rangeNeedsList(unit: string): string {
   );
 }
 
-/** Says which summed units added MW but no capacity, when the others' caps
- * are the divisor. The division is left as it is: dropping them from both
- * sides would hide output that happened. `what` is "a row" or "the line". */
-export function caplessNote(capless: ReadonlySet<string | number>, what: string): string[] {
-  if (capless.size === 0) return [];
-  const shown = [...capless].slice(0, CAPLESS_SHOWN).join(', ');
-  const more = capless.size > CAPLESS_SHOWN ? `, and ${capless.size - CAPLESS_SHOWN} more` : '';
-  const one = capless.size === 1;
-  return [
-    `${one ? '1 summed unit has' : `${capless.size} summed units have`} no ${MAX_CAP_COLUMN} ` +
-      `above 0 in ${GENERATOR_LIST.banner} (${shown}${more}): ${one ? 'its' : 'their'} output ` +
-      `is in the % of range numerator but not the capacity, so ${what} can read over 100%.`,
-  ];
+/** Says which summed units left a cap out of the divisor, when the others'
+ * caps are the divisor. An added unit with no max cap above 0 has output in
+ * the numerator and no capacity, so the line can read over 100%. A subtracted
+ * unit with no min or max cap leaves its flipped cap out, so the divisor
+ * omits it and the line can read low. The division is left as it is:
+ * dropping them from both sides would hide output that happened. `what` is
+ * "a row" or "the line". */
+export function caplessNote(
+  capless: ReadonlySet<string | number>,
+  what: string,
+  subtracted: ReadonlySet<string | number> = new Set(),
+): string[] {
+  const named = (names: ReadonlySet<string | number>) => {
+    const shown = [...names].slice(0, CAPLESS_SHOWN).join(', ');
+    return names.size > CAPLESS_SHOWN ? `${shown}, and ${names.size - CAPLESS_SHOWN} more` : shown;
+  };
+  const notes: string[] = [];
+  if (capless.size > 0) {
+    const one = capless.size === 1;
+    notes.push(
+      `${one ? '1 summed unit has' : `${capless.size} summed units have`} no ${MAX_CAP_COLUMN} ` +
+        `above 0 in ${GENERATOR_LIST.banner} (${named(capless)}): ${one ? 'its' : 'their'} output ` +
+        `is in the % of range numerator but not the capacity, so ${what} can read over 100%.`,
+    );
+  }
+  if (subtracted.size > 0) {
+    const one = subtracted.size === 1;
+    notes.push(
+      `${one ? '1 subtracted unit has' : `${subtracted.size} subtracted units have`} no ` +
+        `${MIN_CAP_COLUMN} or no ${MAX_CAP_COLUMN} above 0 in ${GENERATOR_LIST.banner} ` +
+        `(${named(subtracted)}): the capacity ${one ? 'it' : 'they'} would flip is left out, so ` +
+        `${what} can read low.`,
+    );
+  }
+  return notes;
+}
+
+export interface SignedRow {
+  readonly row: number;
+  readonly sign: 1 | -1;
 }
 
 /**
- * One list row's caps, or a sum over several. A max cap counts only when
- * > 0; any numeric min cap counts, since a min ≥ 0 is what sends a negative
- * hour to the max. A side no row states is NaN, which is "use the peak".
+ * One list row's caps, or a sum over several. An added row contributes its
+ * max cap above when > 0 and its min cap below when numeric (a min ≥ 0 is
+ * what sends a negative hour to the max). A subtracted row's contribution
+ * flips as a reversed interface member's limits do: −min above when numeric,
+ * −max below when > 0. A side no row states is NaN, which is "use the peak".
  */
-export function capsOf(lookup: LookupTable | undefined, rows: Iterable<number>): RangeLimits {
+export function signedCapsOf(
+  lookup: LookupTable | undefined,
+  rows: Iterable<SignedRow>,
+): RangeLimits {
   const { max, min } = capColumnsOf(lookup);
   let upper = 0;
   let lower = 0;
   let hasUpper = false;
   let hasLower = false;
-  for (const row of rows) {
+  for (const { row, sign } of rows) {
     const pmax = max ? cellValue(max, row) : null;
-    if (typeof pmax === 'number' && pmax > 0) {
-      upper += pmax;
-      hasUpper = true;
-    }
+    const maxOk = typeof pmax === 'number' && pmax > 0;
     const pmin = min ? cellValue(min, row) : null;
-    if (typeof pmin === 'number' && !Number.isNaN(pmin)) {
-      lower += pmin;
-      hasLower = true;
+    const minOk = typeof pmin === 'number' && !Number.isNaN(pmin);
+    if (sign === 1) {
+      if (maxOk) {
+        upper += pmax;
+        hasUpper = true;
+      }
+      if (minOk) {
+        lower += pmin;
+        hasLower = true;
+      }
+    } else {
+      if (minOk) {
+        upper -= pmin;
+        hasUpper = true;
+      }
+      if (maxOk) {
+        lower -= pmax;
+        hasLower = true;
+      }
     }
   }
   return { upper: hasUpper ? upper : NaN, lower: hasLower ? lower : NaN };
+}
+
+/** `signedCapsOf` with every row added. */
+export function capsOf(lookup: LookupTable | undefined, rows: Iterable<number>): RangeLimits {
+  return signedCapsOf(
+    lookup,
+    [...rows].map((row) => ({ row, sign: 1 as const })),
+  );
+}
+
+/** Why a signed group has no "% of range": its summed upper cap is not
+ * positive, so no divisor exists. Undefined otherwise. */
+export function capsRefusal(group: string, caps: RangeLimits): string | undefined {
+  const upper = caps.upper;
+  if (typeof upper !== 'number' || Number.isNaN(upper) || upper > 0) return undefined;
+  return (
+    `"${group}" has no positive summed cap: its added units' ${MAX_CAP_COLUMN} less its ` +
+    `subtracted units' ${MIN_CAP_COLUMN} is ${upper === 0 ? 0 : formatNumber(upper)} MW, so it has no % of range.`
+  );
 }
 
 /** The caps a line divides by: its unit's list row, or the rows of the units
@@ -122,19 +208,25 @@ function nameplateOf(
   lookup: LookupTable | undefined,
   spec: SeriesSpec,
   summed: readonly (string | number)[] | undefined,
-): { caps: RangeLimits; capless: Set<string | number> } {
+  signs?: ReadonlyMap<string, 1 | -1>,
+): { caps: RangeLimits; capless: Set<string | number>; subtracted: Set<string | number> } {
   const capless = new Set<string | number>();
-  if (!lookup) return { caps: {}, capless };
+  const subtracted = new Set<string | number>();
+  if (!lookup) return { caps: {}, capless, subtracted };
   const names = 'entity' in spec.subject ? [String(spec.subject.entity)] : (summed ?? []);
-  const rows: number[] = [];
+  const rows: SignedRow[] = [];
   for (const name of names) {
     const row = lookup.index.get(name);
-    if (row !== undefined) rows.push(row);
-    if (summed && !hasMaxCap(lookup, row)) capless.add(name);
+    const sign = signs?.get(String(name)) ?? 1;
+    if (row !== undefined) rows.push({ row, sign });
+    if (summed && lacksCap(lookup, row, sign)) (sign === 1 ? capless : subtracted).add(name);
   }
-  const caps = capsOf(lookup, rows);
-  if (Number.isNaN(caps.upper)) capless.clear();
-  return { caps, capless };
+  const caps = signedCapsOf(lookup, rows);
+  if (Number.isNaN(caps.upper)) {
+    capless.clear();
+    subtracted.clear();
+  }
+  return { caps, capless, subtracted };
 }
 
 export function resolveGeneratorSeries(
@@ -148,11 +240,12 @@ export function resolveGeneratorSeries(
   const unit = unitOf(data.quantity);
 
   let warnings: string[] = [];
-  // A frozen member set restricts every membership question below to the
-  // units the ticked row's bucket held -- the sums, and so the caps a
-  // "% of range" line divides by. It is a restriction on the label match, never a
-  // substitute for it, so a member the study has since relabelled or dropped
-  // simply does not contribute.
+  // A member set handed in (a narrowed pin's, from `pinMembers`: the live
+  // bucket narrowed by its saved filters, or the list it was saved with)
+  // restricts every membership question below to those units -- the sums, and
+  // so the caps a "% of range" line divides by. It is a restriction on the
+  // label match, never a substitute for it, so a member the study has since
+  // relabelled or dropped simply does not contribute.
   const members =
     !('entity' in spec.subject) && spec.subject.members
       ? new Set<string | number>(spec.subject.members)
@@ -205,12 +298,12 @@ export function resolveGeneratorSeries(
       const names = spec.subject.members
         ? spec.subject.members.map(String)
         : unitsInGroup(spec.subject.value);
-      const count = reduceMembers(
+      const count = reduceSignedMembers(
         data.cube,
         data.numYears * YEAR_SLOT_HOURS,
         data.presence,
         data.generators,
-        new Set(names),
+        coefficientsOfGroup(spec.subject.value, names),
         buffers.series,
         summed,
       );
@@ -288,9 +381,16 @@ export function resolveGeneratorSeries(
       if (summed && !lookup) {
         return refusedSeries(options, data.quantity, rangeNeedsList(unit), buffers, unit);
       }
-      const nameplate = nameplateOf(lookup, spec, summed);
+      const authored = !('entity' in spec.subject) && spec.subject.groupBy === GENERATOR_GROUP_BY;
+      const signs =
+        authored && summed
+          ? coefficientsOfGroup(String(spec.subject.value), summed.map(String))
+          : undefined;
+      const nameplate = nameplateOf(lookup, spec, summed, signs);
       caps = nameplate.caps;
-      warnings.push(...caplessNote(nameplate.capless, 'the line'));
+      const refusal = authored ? capsRefusal(String(spec.subject.value), caps) : undefined;
+      if (refusal) return refusedSeries(options, data.quantity, refusal, buffers, unit);
+      warnings.push(...caplessNote(nameplate.capless, 'the line', nameplate.subtracted));
     }
     rangeText = rangeLabel(normalizeToRange(buffers.series, caps, PERCENT, buffers.mask));
   }

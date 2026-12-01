@@ -11,16 +11,23 @@ import {
   showMembershipEditor,
   type CandidateSubset,
   type EditorApplied,
+  type MemberMark,
 } from '../../../ui/membership-editor';
+import type { MarkKey } from '../../../ui/membership-model';
+import { signCell } from '../../../lookups/direction';
 import { cellValue } from '../../../lookups/merge';
 import { lookupFor } from '../../../lookups/store';
 import { BUS_LIST } from '../../../lookups/schema';
 import type { LookupTable } from '../../../lookups/types';
 import {
-  EDITOR_CSV_HEADERS,
+  busEditorShape,
   busGroupNames,
+  type BusKeyIndex,
   busesInGroup,
+  coefficientsOfGroup,
   indexForBusMapping,
+  keptRowsNowResolved,
+  keptSigned,
   planBusGroups,
   unresolvedBusMembershipRows,
   type UnresolvedNameRow,
@@ -46,6 +53,8 @@ export interface BusGroupEditorInput {
  * them to one bus. */
 export interface BusGroupEdit {
   members: ReadonlyMap<string, readonly number[]>;
+  /** The members of `members` that subtract, per group. */
+  reversed: ReadonlyMap<string, ReadonlySet<number>>;
   unresolved: readonly UnresolvedNameRow[];
 }
 
@@ -75,19 +84,41 @@ export function showBusGroupEditor(
   const offerable = new Set(axis);
 
   const initial = new Map<string, readonly string[]>();
+  const marks: MarkKey[] = [];
   for (const group of busGroupNames()) {
     initial.set(
       group,
       busesInGroup(group).map((id) => String(id)),
     );
+    for (const [id, sign] of coefficientsOfGroup(group)) {
+      if (sign === -1) marks.push([group, String(id)]);
+    }
   }
+
+  const memberMark: MemberMark = {
+    label: (marked) => (marked ? 'Subtracted' : 'Added'),
+    title: (marked) =>
+      marked
+        ? 'Counted × −1: subtracted from the group’s sum. Click to add it instead.'
+        : 'Counted × +1, added to the group’s sum. Click to subtract it.',
+    csv: (marked) => signCell(marked ? 'reversed' : 'forward'),
+    initial: marks,
+    optionalColumn: true,
+    // A kept row lives outside the model, so its sign would otherwise be
+    // lost from a file that marks nothing else.
+    extraSigned: () => keptSigned(kept),
+  };
 
   // Rows no loaded list resolves. They are not membership and cannot be
   // edited, so they sit beside the model rather than in it, and Apply returns
   // them untouched.
   let kept: UnresolvedNameRow[] = unresolvedBusMembershipRows().map((row) => ({ ...row }));
 
+  /** The saved file's shape, recomputed whenever `kept` changes. */
+  const shapeOf = (signed: boolean) => busEditorShape(kept, signed);
+
   const names = namesFrom(lookupFor('buslist'));
+  let keptIndex: { list: LookupTable | undefined; index: BusKeyIndex | undefined } | undefined;
   const listed = input.listed;
   const present = input.present;
 
@@ -126,7 +157,12 @@ export function showBusGroupEditor(
     initial,
     confirmLabel: 'Apply groups',
     downloadName: 'BusGroups.csv',
-    csvHeader: () => EDITOR_CSV_HEADERS[0].join(','),
+    csvHeader: (signed) => shapeOf(signed).columns.join(','),
+    memberMark,
+    csvCells: (id, group, marked, signed) =>
+      shapeOf(signed).row(id, group, marked ? 'reversed' : 'forward'),
+    csvExtraRows: (signed) =>
+      kept.map((row) => shapeOf(signed).keptRow(row.name, row.group, row.direction ?? 'forward')),
     requireGroups: true,
     /** Why a member cannot be plotted, or null when it can. Checked in this
      * order: an id no list carries is a different fix from one no case
@@ -140,11 +176,25 @@ export function showBusGroupEditor(
     },
     detail: (id) => names.get(id) ?? '',
     candidateSubsets: subsets,
-    extraReadout: () =>
-      kept.length > 0
-        ? ` · ${kept.length} row(s) name a bus no ${BUS_LIST.banner} resolves to one id; ` +
-          'they ride along'
-        : '',
+    extraReadout: () => {
+      if (kept.length === 0) return '';
+      // A BusList may be dropped while the dialog is open; reindex only then.
+      const list = lookupFor('buslist');
+      if (keptIndex === undefined || keptIndex.list !== list)
+        keptIndex = { list, index: indexForBusMapping(list) };
+      const now = keptRowsNowResolved(kept, keptIndex.index);
+      const still = kept.length - now;
+      return (
+        (still > 0
+          ? ` · ${still} row(s) name a bus no ${BUS_LIST.banner} resolves to one id; ` +
+            'they ride along'
+          : '') +
+        (now > 0
+          ? ` · ${now} kept row(s) name one bus in the loaded ${BUS_LIST.banner}; ` +
+            'Apply, then load the groups file or this editor’s Save CSV again to add them'
+          : '')
+      );
+    },
     /** As Generator's: the pane asks, the plan resolves, the in-progress
      * membership is REPLACED, and a refusal changes nothing here. */
     async onLoadCsv(text, api, file) {
@@ -161,6 +211,9 @@ export function showBusGroupEditor(
         const plan = planBusGroups(text, mapping.mapping, indexForBusMapping(list));
         api.replace(
           new Map([...plan.members].map(([group, members]) => [group, members.map(String)])),
+          [...plan.reversed].flatMap(([group, ids]) =>
+            [...ids].map((id): MarkKey => [group, String(id)]),
+          ),
         );
         kept = plan.kept.map((row) => ({ ...row }));
       } catch (error) {
@@ -168,13 +221,22 @@ export function showBusGroupEditor(
       }
       api.repaint();
     },
-    result: (model) => ({
+    result: (model) => {
       // Back to numbers at the boundary: the editor's strings are a display
       // form, and the map's key type is what every reader of it depends on.
-      members: new Map(
-        [...model.snapshot()].map(([group, members]) => [group, members.map(Number)]),
-      ),
-      unresolved: kept,
-    }),
+      const reversed = new Map<string, Set<number>>();
+      for (const [group, id] of model.markSnapshot()) {
+        const set = reversed.get(group) ?? new Set<number>();
+        set.add(Number(id));
+        reversed.set(group, set);
+      }
+      return {
+        members: new Map(
+          [...model.snapshot()].map(([group, members]) => [group, members.map(Number)]),
+        ),
+        reversed,
+        unresolved: kept,
+      };
+    },
   });
 }

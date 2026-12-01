@@ -73,6 +73,7 @@ function context(rows) {
     busNames: () => new Map(),
     busKv: () => null,
     interfaceRange: rows.interfaceRange ?? (() => ({})),
+    narrowedMembers: rows.narrowedMembers ?? (() => undefined),
     lines: createSeriesPool(),
   };
 }
@@ -734,4 +735,710 @@ const pin = (ref) => ({ ref, color: '#000', dashed: false });
   );
   again.forEach((line, i) => assert.equal(line.values, held[i], `${refs[i].id} kept its buffer`));
   ok('an export leaves the drawn pool’s keys and contents as they were');
+}
+
+{
+  // A narrowed group pin is the live bucket narrowed by the filters it was
+  // pinned under, drawn from `pinMembers` over a real host built from the
+  // loaded tables, by every reader: the render, the export, the legend, the
+  // Selected tab's Filters cell and the switches.
+  const { CaseStore } = await import('../src/model/case-model.ts');
+  const { createCaseViews } = await import('../src/app/case-views.ts');
+  const { createBrowseWiring } = await import('../src/app/browse-wiring.ts');
+  const { createBrowseScopes } = await import('../src/app/browse-scope.ts');
+  const { buildBusTab } = await import('../src/tables/bus/ui/browse.ts');
+  const { exportHourly } = await import('../src/app/hourly-export.ts');
+  const { carryFilterContext, keptRowKeys, withoutEmptyRows, CASE_COLUMN_KEY, withRowId } =
+    await import('../src/ui/browse-model.ts');
+  const { SLOT_MONTH_STARTS, SLOT_MONTH_LENGTHS } = await import('../src/model/calendar.ts');
+  const { createScratchPool } = await import('../src/series/pool.ts');
+  const { resolveDraw } = await import('../src/app/draw.ts');
+  const { freshnessKey } = await import('../src/app/render-frame.ts');
+  const { identityOf } = await import('../src/app/browse-scope.ts');
+  const { allLookups, lookupFor, adoptLookups, clearLookups } =
+    await import('../src/lookups/store.ts');
+
+  const JULY = {
+    ...NO_FILTERS,
+    dates: [{ start: SLOT_MONTH_STARTS[6], end: SLOT_MONTH_STARTS[6] + SLOT_MONTH_LENGTHS[6] - 1 }],
+  };
+  /** A July hour, and a January one. */
+  const JUL = SLOT_MONTH_STARTS[6] + 5;
+  const LOAD = 'Unserved Load (MWh)';
+  const OTHER = 'Load (MW)';
+
+  /** Bus `ids` at `levels`, every hour; the second bus also spikes on
+   * January 1, so its Max over the year passes no bound its July Max does. */
+  function busTable(quantity, ids, levels, spike = true) {
+    const cube = new Float32Array(ids.length * H);
+    levels.forEach((level, index) => cube.fill(level, index * H, (index + 1) * H));
+    if (spike) cube.fill(300, H, H + 24);
+    return {
+      cube,
+      presence: new Uint8Array(ids.length).fill(1),
+      buses: Int32Array.from(ids),
+      names: ids.map((id) => `SAMPLE_BUS_${id}`),
+      tou: new Uint8Array(H),
+      sourceColumns: ids,
+      firstYear: 2035,
+      numYears: 1,
+      quantity,
+    };
+  }
+
+  /** An Area table with one metric, for a Case that shares it with a Bus. */
+  function areaTable(metric) {
+    return {
+      cube: new Float32Array(H).fill(3),
+      areas: ['SAMPLE_AREA_1'],
+      metrics: [metric],
+      presence: new Uint8Array(1).fill(1),
+      tou: new Uint8Array(H),
+      sourceColumns: [metric],
+      firstYear: 2035,
+      numYears: 1,
+    };
+  }
+
+  /** What the app keys a narrowed pin's cache on, built as `main.ts` does. */
+  function revisionOf(views, tag) {
+    const tables = [
+      ...views.areaRows(),
+      ...views.generatorRows(),
+      ...views.busRows(),
+      ...views.interfaceRows(),
+    ].map((row) => identityOf(row.data));
+    const cases = views.caseChoices().map((c) => `${c.id}=${c.name}=${c.label}`);
+    return freshnessKey({
+      lookups: allLookups(),
+      groupingsRev: 0,
+      generatorGroupsRev: 0,
+      busGroupsRev: 0,
+      interfaceGroupsRev: 0,
+      calculations: 0,
+      limits: { shared: undefined, cases: new Map() },
+      loaded: `${tag}\u0001${cases.join(',')}\u0001${tables.join(',')}`,
+    });
+  }
+
+  function study({ quantity = LOAD, area = false } = {}) {
+    clearLookups();
+    const store = new CaseStore();
+    const made = store.createCase('SAMPLE_2035');
+    const slot = { kind: 'bus', variant: quantity };
+    store.attachTable(made.id, slot, busTable(quantity, [101, 102, 103, 104], [10, 20, 50, 5]));
+    if (area) store.attachTable(made.id, { kind: 'area', variant: '' }, areaTable(quantity));
+    const views = createCaseViews(store);
+    const state = { rail: NO_FILTERS, enabled: [made.id], tag: 'a', pinned: [] };
+    const browse = createBrowseScopes();
+    const wiring = createBrowseWiring({
+      views,
+      browse,
+      query: () => ({ cases: state.enabled, filters: state.rail }),
+      pinRevision: () => revisionOf(views, state.tag),
+      areaMemberships: () => new Map(),
+      generatorMemberships: () => new Map(),
+      busMemberships: () => new Map(),
+      lookupFor,
+      interfaceRange: () => ({}),
+      calculations: () => [],
+      pinned: () => state.pinned,
+    });
+    const named = () =>
+      new Map(views.caseChoices().map((c) => [c.id, { name: c.name, label: c.label }]));
+    /** The Case bucket, narrowed by Max ≤ 25 over `shown`, as the drawer
+     * freezes it. */
+    function freeze(shown = JULY, caseId = made.id, filters) {
+      const scope = createBrowseScopes().scope(views.busRows(), 'bus', [caseId], shown, named());
+      const input = { tables: scope.tables, list: undefined, areas: null };
+      const base = withoutEmptyRows(buildBusTab(input));
+      const view = {
+        sort: null,
+        filters: filters ?? new Map([['stat.max', { kind: 'range', min: null, max: 25 }]]),
+        groupBy: CASE_COLUMN_KEY,
+      };
+      const keep = keptRowKeys(base, view);
+      const grouped = buildBusTab({ ...input, groupBy: CASE_COLUMN_KEY, keep });
+      return carryFilterContext(grouped, base, view, shown, views.caseNames).rows[0];
+    }
+    const ctxOf = (filters = NO_FILTERS) => ({
+      ...context({ bus: views.busRows(), caseLabel: views.caseLabel }),
+      caseNames: views.caseNames,
+      filters,
+      narrowedMembers: wiring.pinMembers,
+    });
+    return { store, made, slot, views, state, browse, wiring, named, freeze, ctxOf };
+  }
+
+  {
+    const { store, made, slot, wiring, freeze, ctxOf, state } = study();
+    const narrowed = freeze();
+    assert.ok(
+      narrowed.id.includes('f='),
+      'a filtered ref is keyed on its filters, not its members',
+    );
+    assert.deepEqual(narrowed.members, [101, 102, 104], 'July: the spike is outside the hours');
+    assert.equal(
+      narrowed.id.includes('m='),
+      false,
+      'its members are in no id: it draws its bucket as it is now',
+    );
+
+    // The render's context and the export's draw one set, with the rail clear
+    // although the pin was chosen over July.
+    const [rendered] = resolveDraws(ctxOf(), [pin(narrowed)]);
+    const exported = resolveDraw({ ...ctxOf(), lines: createScratchPool() }, pin(narrowed));
+    assert.equal(rendered.values[JUL], 35, '10 + 20 + 5: the three that passed over July');
+    assert.deepEqual(Array.from(exported.values.slice(JUL, JUL + 1)), [35]);
+    assert.equal(rendered.facets.figureSubject, `${narrowed.groupBy} = ${made.name} (3 buses)`);
+    ok('two draw contexts give a narrowed pin the same members, over the hours it was chosen on');
+
+    // A list change that adds a passing unit moves the drawn line.
+    store.attachTable(
+      made.id,
+      slot,
+      busTable(LOAD, [101, 102, 103, 104, 105], [10, 20, 50, 5, 7]),
+      { replace: true },
+    );
+    const [grown] = resolveDraws(ctxOf(), [pin(narrowed)]);
+    assert.equal(grown.values[JUL], 42, 'the new unit passes Max ≤ 25 over July, so it joins');
+    assert.deepEqual(narrowed.members, [101, 102, 104], 'the ref itself is never rewritten');
+    ok('a unit the bucket gains joins the drawn line when it passes the frozen filter');
+
+    // The rail moving is not a pin moving.
+    const revision = wiring.pinHost.revision();
+    state.rail = JULY;
+    assert.equal(wiring.pinHost.revision(), revision, 'the hour filter is not in the revision');
+    state.rail = NO_FILTERS;
+    ok('the revision does not move with the hour filter');
+  }
+
+  {
+    // Two narrowings of one bucket with the same stored members are two
+    // buffers: the buffer key carries the filters, never the members.
+    const { freeze, ctxOf } = study();
+    const july = freeze();
+    const { hours: _hours, ...allHours } = july.filterContext[0].chosenOn;
+    const yearly = withRowId({
+      ...july,
+      filterContext: [{ ...july.filterContext[0], chosenOn: allHours }],
+    });
+    assert.deepEqual(yearly.members, july.members, 'same stored members');
+    assert.notEqual(yearly.id, july.id, 'the same filter over other hours is another pin');
+    const [a, b] = resolveDraws(ctxOf(), [pin(july), pin(yearly)]);
+    assert.notEqual(a.values, b.values, 'two f= pins of one bucket never share a buffer');
+    assert.equal(a.values[JUL], 35, 'over July: the unit that spikes in January is in');
+    assert.equal(b.values[JUL], 15, 'over the year: it is out');
+    ok(
+      'a filtered ref is keyed on its filters (f=), another narrowing of the bucket is its own line',
+    );
+
+    // The key itself: a filtered ref's subject term is its filters, a ref
+    // with only a frozen member list keeps the member term.
+    const keys = [];
+    const spy = createSeriesPool();
+    const asked = spy.for.bind(spy);
+    spy.for = (hours, ...key) => {
+      keys.push(key[3]);
+      return asked(hours, ...key);
+    };
+    const listed = { ...july, id: 'listed', filterContext: undefined };
+    resolveDraws({ ...ctxOf(), lines: spy }, [pin(july), pin(listed)]);
+    assert.match(keys[0], /~f=/, 'a filtered ref is keyed on its filters');
+    assert.doesNotMatch(keys[0], /m=/);
+    assert.match(keys[1], /~m=/, 'a frozen member list with no filters is keyed on its members');
+    ok('a narrowed ref’s buffer key is its filters (f=), any other frozen list its members (m=)');
+  }
+
+  {
+    // The drawer's masks and variables are the root's: a build over a pin's
+    // hours must leave them as the drawer holds them, and a Case switched off
+    // in the drawer is still a Case the pin was chosen in.
+    const { browse, wiring, freeze, named, views, made, state } = study();
+    const narrowed = freeze();
+    const held = browse.scope(views.busRows(), 'bus', [made.id], NO_FILTERS, named());
+    const mask = Array.from(held.tables[0].mask);
+    state.tag = 'b';
+    const result = wiring.pinMembers(narrowed);
+    assert.deepEqual(result, { members: [101, 102, 104] });
+    assert.deepEqual(
+      Array.from(held.tables[0].mask),
+      mask,
+      'the drawer’s next build still ranks over the rail’s hours',
+    );
+    ok('a pin’s own hours never reach the drawer’s masks');
+
+    state.enabled = [];
+    state.tag = 'c';
+    assert.deepEqual(wiring.pinMembers(narrowed), { members: [101, 102, 104] });
+    ok('a pin whose Case is switched off in the drawer still re-derives, and never falls back');
+  }
+
+  {
+    // Every reader says the same thing about a pin it cannot test.
+    const { freeze, ctxOf, wiring, views } = study();
+    const narrowed = freeze();
+    const broken = withRowId({
+      ...narrowed,
+      filterContext: narrowed.filterContext.map((entry) => ({ ...entry, filter: null })),
+    });
+    const sentence = /could not be read: drawn with the members it was pinned with/;
+    const [line] = resolveDraws(ctxOf(), [pin(broken)]);
+    assert.equal(line.values[JUL], 35, 'the saved members are drawn');
+    assert.match(line.detail, sentence);
+    assert.ok(line.detail.endsWith('pinned with.'), 'nothing follows the sentence');
+    assert.equal(
+      line.detail.match(/Max/g).length,
+      1,
+      'the sentence is not prefixed or appended to',
+    );
+    ok('a filter that cannot be read draws the saved members, and the legend says why once');
+
+    const cell = wiring.handlers.pinFilters(broken, NO_FILTERS);
+    assert.match(cell, sentence);
+    assert.ok(!cell.startsWith('Max: '), 'the sentence replaces the entry’s text in the cell');
+    const fine = wiring.handlers.pinFilters(narrowed, NO_FILTERS);
+    assert.match(fine, /^Max: .*chosen over Dates/, fine);
+    assert.equal(wiring.handlers.pinFilters(narrowed, JULY).includes('over'), false);
+    ok('the Filters cell reads pinMembers: a sentence of its own, or each constraint');
+
+    // The download of a row whose table is gone is described the same way.
+    const parts = await exportHourly(
+      {
+        resolve: () => null,
+        caseLabel: views.caseLabel,
+        caseNames: views.caseNames,
+        filters: NO_FILTERS,
+        narrowedMembers: wiring.pinMembers,
+        spanOfRow: () => ({ firstYear: 2035, numYears: 1 }),
+        progress: () => {},
+        nextFrame: async () => {},
+        confirm: async () => true,
+      },
+      { layout: 'long', refs: [broken], descriptor: [], notes: [] },
+    );
+    assert.match(parts.join(''), sentence);
+    ok('an hourly file names a narrowed pin by pinMembers, even when its table is gone');
+  }
+
+  {
+    // The switches test a candidate with the members it would draw there.
+    const { store, made, slot, wiring, freeze, state } = study();
+    const narrowed = freeze();
+    store.attachTable(
+      made.id,
+      slot,
+      busTable(LOAD, [101, 102, 103, 104, 105], [10, 20, 50, 5, 7]),
+      { replace: true },
+    );
+    store.attachTable(
+      made.id,
+      { kind: 'bus', variant: OTHER },
+      busTable(OTHER, [103, 105], [1, 2], false),
+    );
+    state.pinned = [{ ref: narrowed, color: '#000' }];
+    const { variable } = wiring.switches('sig');
+    assert.deepEqual(
+      variable.variables,
+      [OTHER, LOAD],
+      'its saved members (101, 102, 104) are not in Load (MW); the bucket it draws now is',
+    );
+    ok('a switch offers a variable the pin’s re-derived members have data on');
+  }
+}
+
+{
+  const { CaseStore } = await import('../src/model/case-model.ts');
+  const { createCaseViews } = await import('../src/app/case-views.ts');
+  const { createBrowseWiring } = await import('../src/app/browse-wiring.ts');
+  const { createBrowseScopes, identityOf } = await import('../src/app/browse-scope.ts');
+  const { buildBusTab } = await import('../src/tables/bus/ui/browse.ts');
+  const { buildGeneratorTab } = await import('../src/tables/generator/ui/browse.ts');
+  const { buildLookup } = await import('../src/lookups/parse.ts');
+  const { exportHourly } = await import('../src/app/hourly-export.ts');
+  const { freshnessKey } = await import('../src/app/render-frame.ts');
+  const { allLookups, lookupFor, adoptLookups, clearLookups } =
+    await import('../src/lookups/store.ts');
+  const { carryFilterContext, keptRowKeys, withoutEmptyRows, CASE_COLUMN_KEY, withRowId } =
+    await import('../src/ui/browse-model.ts');
+  const { percentSwitch } = await import('../src/ui/browse-retarget.ts');
+  const { SLOT_MONTH_STARTS, SLOT_MONTH_LENGTHS } = await import('../src/model/calendar.ts');
+
+  const JULY = {
+    ...NO_FILTERS,
+    dates: [{ start: SLOT_MONTH_STARTS[6], end: SLOT_MONTH_STARTS[6] + SLOT_MONTH_LENGTHS[6] - 1 }],
+  };
+  const JUL = SLOT_MONTH_STARTS[6] + 5;
+  const LOADED = 'Load (MWh)';
+
+  function bus(quantity, ids, levels, mutate) {
+    const cube = new Float32Array(ids.length * H);
+    levels.forEach((level, index) => cube.fill(level, index * H, (index + 1) * H));
+    mutate?.(cube);
+    return {
+      cube,
+      presence: new Uint8Array(ids.length).fill(1),
+      buses: Int32Array.from(ids),
+      names: ids.map((id) => `SAMPLE_BUS_${id}`),
+      tou: new Uint8Array(H),
+      sourceColumns: ids,
+      firstYear: 2035,
+      numYears: 1,
+      quantity,
+    };
+  }
+
+  /** A wiring over `store`, with a revision built as the app builds it. */
+  function wire(store) {
+    const views = createCaseViews(store);
+    const wiring = createBrowseWiring({
+      views,
+      browse: createBrowseScopes(),
+      query: () => ({ cases: [], filters: NO_FILTERS }),
+      pinRevision: () =>
+        freshnessKey({
+          lookups: allLookups(),
+          groupingsRev: 0,
+          generatorGroupsRev: 0,
+          busGroupsRev: 0,
+          interfaceGroupsRev: 0,
+          calculations: 0,
+          limits: { shared: undefined, cases: new Map() },
+          loaded: [
+            ...views.areaRows(),
+            ...views.generatorRows(),
+            ...views.busRows(),
+            ...views.interfaceRows(),
+          ]
+            .map((row) => identityOf(row.data))
+            .concat(views.caseChoices().map((c) => `${c.id}=${c.name}=${c.label}`))
+            .join(','),
+        }),
+      areaMemberships: () => new Map(),
+      generatorMemberships: () => new Map(),
+      busMemberships: () => new Map(),
+      lookupFor,
+      interfaceRange: () => ({}),
+      calculations: () => [],
+      pinned: () => [],
+    });
+    const named = () =>
+      new Map(views.caseChoices().map((c) => [c.id, { name: c.name, label: c.label }]));
+    /** A Case bucket of Bus narrowed by `filters`, as the drawer freezes it. */
+    function freeze(caseId, shown, filters) {
+      const scope = createBrowseScopes().scope(views.busRows(), 'bus', [caseId], shown, named());
+      const input = { tables: scope.tables, list: undefined, areas: null };
+      const base = withoutEmptyRows(buildBusTab(input));
+      const view = {
+        sort: null,
+        filters: new Map(Object.entries(filters)),
+        columnOverrides: new Map(Object.keys(filters).map((key) => [key, true])),
+        groupBy: CASE_COLUMN_KEY,
+      };
+      const grouped = buildBusTab({
+        ...input,
+        groupBy: CASE_COLUMN_KEY,
+        keep: keptRowKeys(base, view),
+      });
+      return carryFilterContext(grouped, base, view, shown, views.caseNames).rows[0];
+    }
+    return { views, wiring, freeze };
+  }
+  const MAX_25 = { 'stat.max': { kind: 'range', min: null, max: 25 } };
+  const area = (metric) => ({
+    cube: new Float32Array(H).fill(3),
+    areas: ['SAMPLE_AREA_1'],
+    metrics: [metric],
+    presence: new Uint8Array(1).fill(1),
+    tou: new Uint8Array(H),
+    sourceColumns: [metric],
+    firstYear: 2035,
+    numYears: 1,
+  });
+
+  {
+    // An Area and a Bus table sharing one variable name, in one Case: the pin
+    // is a Bus pin, and its filters are tested on the Bus tab.
+    clearLookups();
+    const store = new CaseStore();
+    const a = store.createCase('SAMPLE_A');
+    const b = store.createCase('SAMPLE_B');
+    const slot = { kind: 'bus', variant: LOADED };
+    store.attachTable(a.id, slot, bus(LOADED, [101, 102, 103, 104], [10, 20, 50, 5]));
+    store.attachTable(a.id, { kind: 'area', variant: '' }, area(LOADED));
+    store.attachTable(b.id, slot, bus(LOADED, [101, 102, 103, 104, 105], [10, 20, 50, 5, 7]));
+    const { views, wiring, freeze } = wire(store);
+    const pin = freeze(a.id, NO_FILTERS, MAX_25);
+    assert.deepEqual(pin.members, [101, 102, 104]);
+    const inB = withRowId({
+      ...pin,
+      caseId: b.id,
+      slotKey: views.busRows().find((row) => row.caseId === b.id).slotKey,
+    });
+    assert.deepEqual(
+      wiring.pinMembers(inB),
+      { members: [101, 102, 104] },
+      'tested on the Bus table of the Case it was chosen in, not on its Area table',
+    );
+    ok('a bus pin in a Case whose Area shares its variable is tested on the Bus tab');
+
+    // The bucket empties (a table re-dropped with no unit carrying hours):
+    // it draws nothing, never the members it was saved with.
+    const empty = bus(LOADED, [101, 102], [10, 20]);
+    empty.presence.fill(0);
+    store.attachTable(a.id, slot, empty, { replace: true });
+    assert.deepEqual(wiring.pinMembers(pin), { members: [] });
+    ok('an emptied bucket draws nothing and says nothing of a column that is not loaded');
+
+    // A switch candidate keeps the pin's id but sits in another Case: the two
+    // never share an answer, whichever is asked first.
+    const bOnly = bus(LOADED, [101, 104], [10, 5]);
+    store.attachTable(a.id, slot, bus(LOADED, [101, 102, 103, 104], [10, 20, 50, 5]), {
+      replace: true,
+    });
+    store.attachTable(b.id, slot, bOnly, { replace: true });
+    const candidate = { ...pin, caseId: b.id, slotKey: inB.slotKey };
+    const first = wiring.pinMembers(candidate);
+    assert.deepEqual(first.members, [101, 104], 'the candidate in B');
+    assert.deepEqual(wiring.pinMembers(pin), { members: [101, 102, 104] });
+    assert.deepEqual(wiring.pinMembers(candidate).members, [101, 104]);
+    ok('a candidate and its pin, one id apart in no way, do not share a cached answer');
+  }
+
+  {
+    // The Case is found by its name: a display name set in Contents since is
+    // what the Case shows, never what the filter was chosen in.
+    clearLookups();
+    const store = new CaseStore();
+    const a = store.createCase('SAMPLE_A');
+    store.attachTable(
+      a.id,
+      { kind: 'bus', variant: LOADED },
+      bus(LOADED, [101, 102, 103, 104], [10, 20, 50, 5]),
+    );
+    const { wiring, freeze } = wire(store);
+    const pin = freeze(a.id, NO_FILTERS, MAX_25);
+    store.setDisplayName(a.id, 'SAMPLE shown');
+    assert.deepEqual(wiring.pinMembers(pin), { members: [101, 102, 104] });
+    ok('a renamed Case is still the Case a filter was chosen in');
+  }
+
+  {
+    // A unit with no hours in the chosen hours is not a row there.
+    clearLookups();
+    const store = new CaseStore();
+    const a = store.createCase('SAMPLE_A');
+    const slot = { kind: 'bus', variant: LOADED };
+    const julyBlank = (cube) =>
+      cube.fill(
+        NaN,
+        2 * H + SLOT_MONTH_STARTS[6] * 24,
+        2 * H + (SLOT_MONTH_STARTS[6] + SLOT_MONTH_LENGTHS[6]) * 24,
+      );
+    store.attachTable(a.id, slot, bus(LOADED, [101, 102, 103], [10, 20, 30], julyBlank));
+    const { wiring, freeze } = wire(store);
+    const pin = freeze(a.id, JULY, { 'stat.n': { kind: 'range', min: 0, max: null } });
+    assert.deepEqual(pin.members, [101, 102], 'bus 103 has no July hour, so it is no row');
+    assert.deepEqual(wiring.pinMembers(pin), { members: [101, 102] });
+    ok('a unit with no values in the chosen hours is no row, as on the tab');
+
+    // Hours the Case has none of.
+    const away = withRowId({
+      ...pin,
+      filterContext: pin.filterContext.map((entry) => ({
+        ...entry,
+        chosenOn: { variable: LOADED, unit: 'MWh', case: 'SAMPLE_A', hours: { years: [2040] } },
+      })),
+    });
+    const result = wiring.pinMembers(away);
+    assert.match(result.fallback ?? '', /has none of those hours/);
+    assert.deepEqual(result.members, [101, 102]);
+    ok('hours the Case no longer has fall back with their sentence, on the real host');
+  }
+
+  {
+    // A pin with two filters, one of which cannot be read: only that
+    // entry's text is replaced, in every reader; no trailing space.
+    clearLookups();
+    const store = new CaseStore();
+    const a = store.createCase('SAMPLE_A');
+    store.attachTable(
+      a.id,
+      { kind: 'bus', variant: LOADED },
+      bus(LOADED, [101, 102, 103, 104], [10, 20, 50, 5]),
+    );
+    const { views, wiring, freeze } = wire(store);
+    const pin = freeze(a.id, NO_FILTERS, {
+      ...MAX_25,
+      busid: { kind: 'range', min: 100, max: null },
+    });
+    const at = pin.filterContext.findIndex((entry) => entry.key === 'busid');
+    assert.ok(at >= 0 && pin.filterContext.length === 2);
+    const half = withRowId({
+      ...pin,
+      filterContext: pin.filterContext.map((entry, i) =>
+        i === at ? { ...entry, filter: null } : entry,
+      ),
+    });
+    const result = wiring.pinMembers(half);
+    assert.equal(result.entry, at);
+    const sentence = result.fallback;
+    assert.ok(sentence.endsWith('drawn with the members it was pinned with.'));
+    const ctx = {
+      ...context({ bus: views.busRows(), caseLabel: views.caseLabel }),
+      caseNames: views.caseNames,
+      narrowedMembers: wiring.pinMembers,
+    };
+    const [line] = resolveDraws(ctx, [{ ref: half, color: '#000', dashed: false }]);
+    assert.ok(line.detail.endsWith(`; ${sentence}`), line.detail);
+    assert.ok(line.detail.includes('Max'), 'the other filter is still said');
+    assert.ok(!/ $/.test(line.detail), 'no trailing space');
+    const cell = wiring.handlers.pinFilters(half, NO_FILTERS);
+    assert.ok(cell.endsWith(`; ${sentence}`) && cell.startsWith('Max: '), cell);
+
+    const parts = await exportHourly(
+      {
+        resolve: () => null,
+        caseLabel: views.caseLabel,
+        caseNames: views.caseNames,
+        filters: NO_FILTERS,
+        narrowedMembers: wiring.pinMembers,
+        spanOfRow: () => ({ firstYear: 2035, numYears: 1 }),
+        progress: () => {},
+        nextFrame: async () => {},
+        confirm: async () => true,
+      },
+      { layout: 'long', refs: [half], descriptor: [], notes: [] },
+    );
+    const header = parts[0];
+    assert.ok(
+      header.includes(`| Filters: Max ≤ 25; ${sentence} | Variable: Load (MWh) |`),
+      'the file says the other filter and the sentence, with nothing added',
+    );
+    ok('a fallback replaces only its own entry in the legend, the cell and the hourly file');
+  }
+
+  {
+    // A GeneratorList change moves the pin with the bucket's units unchanged.
+    clearLookups();
+    const store = new CaseStore();
+    const a = store.createCase('SAMPLE_A');
+    const names = ['SAMPLE_G1', 'SAMPLE_G2', 'SAMPLE_G3', 'SAMPLE_G4'];
+    const cube = new Float32Array(4 * H);
+    [1, 2, 4, 8].forEach((level, i) => cube.fill(level, i * H, (i + 1) * H));
+    store.attachTable(
+      a.id,
+      { kind: 'generator', variant: 'Generation (MWh)' },
+      {
+        cube,
+        presence: new Uint8Array(4).fill(1),
+        generators: names,
+        tou: new Uint8Array(H),
+        sourceColumns: names,
+        firstYear: 2035,
+        numYears: 1,
+        quantity: 'Generation (MWh)',
+      },
+    );
+    const listOf = (areas) =>
+      buildLookup({
+        entity: 'generator',
+        keyColumn: 'Name',
+        columns: ['Name', 'FuelType', 'Area Name'],
+        rows: new Map(names.map((n, i) => [n, [n, i === 2 ? 'WIND' : 'GAS', areas[i]]])),
+        sources: [],
+      });
+    adoptLookups([['generatorlist', listOf(['A1', 'A2', 'A1', 'A1'])]]);
+    const { views, wiring } = wire(store);
+    const scope = createBrowseScopes().scope(
+      views.generatorRows(),
+      'generator',
+      [a.id],
+      NO_FILTERS,
+      new Map([[a.id, { name: a.name, label: a.name }]]),
+    );
+    const input = { tables: scope.tables, list: lookupFor('generatorlist'), areas: null };
+    const base = withoutEmptyRows(buildGeneratorTab(input));
+    const view = {
+      sort: null,
+      filters: new Map([['list.Area Name', { kind: 'values', values: ['A1'] }]]),
+      groupBy: 'list.FuelType',
+    };
+    const grouped = buildGeneratorTab({
+      ...input,
+      groupBy: 'list.FuelType',
+      keep: keptRowKeys(base, view),
+    });
+    const gas = carryFilterContext(grouped, base, view, NO_FILTERS, views.caseNames).rows.find(
+      (row) => row.groupValue === 'GAS',
+    );
+    assert.deepEqual(wiring.pinMembers(gas), { members: ['SAMPLE_G1', 'SAMPLE_G4'] });
+    adoptLookups([['generatorlist', listOf(['A1', 'A1', 'A1', 'A2'])]]);
+    assert.deepEqual(
+      wiring.pinMembers(gas),
+      { members: ['SAMPLE_G1', 'SAMPLE_G2'] },
+      'a list that moved is not answered from the old one',
+    );
+    clearLookups();
+    ok('a new GeneratorList moves a narrowed pin whose bucket units are the same');
+  }
+
+  {
+    // Every input to the revision moves it.
+    const base = {
+      lookups: new Map(),
+      groupingsRev: 0,
+      generatorGroupsRev: 0,
+      busGroupsRev: 0,
+      interfaceGroupsRev: 0,
+      calculations: 0,
+      limits: { shared: undefined, cases: new Map() },
+      loaded: 'a',
+    };
+    const key = freshnessKey(base);
+    const moved = {
+      lists: { ...base, lookups: new Map([['generatorlist', {}]]) },
+      'area groups': { ...base, groupingsRev: 1 },
+      'generator groups': { ...base, generatorGroupsRev: 1 },
+      'bus groups': { ...base, busGroupsRev: 1 },
+      'interface groups': { ...base, interfaceGroupsRev: 1 },
+      'shared limits': { ...base, limits: { shared: {}, cases: new Map() } },
+      'case limits': { ...base, limits: { shared: undefined, cases: new Map([['c', {}]]) } },
+      'Cases and tables': { ...base, loaded: 'b' },
+    };
+    for (const [what, fresh] of Object.entries(moved)) {
+      assert.notEqual(freshnessKey(fresh), key, `${what} move the pin revision`);
+    }
+    const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+    assert.match(main, /pinRevision: \(\) => freshnessKey\(freshnessNow\(\)\)/);
+    assert.match(main, /freshness: freshnessNow\(\)/, 'the frame reads the same freshness');
+    const frame = readFileSync(new URL('../src/app/render-frame.ts', import.meta.url), 'utf8');
+    assert.match(frame, /\.\.\.freshnessTerms\(freshness\)/);
+    ok('the pin revision and the drawer signature are built from one freshness');
+
+    const drawer = readFileSync(new URL('../src/ui/browse-drawer.ts', import.meta.url), 'utf8');
+    assert.match(drawer, /handlers\.pinFilters\?\.\(ref, latest\.filters\)/);
+    ok('the Filters cell asks the host, with the hours the rail keeps');
+  }
+
+  {
+    // A % switch asks the kind about the pin as it would draw there.
+    const asked = [];
+    const kind = {
+      rows: [{ caseId: 'c', slotKey: 's', data: { quantity: 'Generation (MW)' } }],
+      subjectIn: () => ({ axisIndex: -1 }),
+      unitOf: () => 'MW',
+      combines: () => true,
+      narrowed: (ref) => ({ ...ref, members: ['DERIVED'] }),
+      percentRefusal(ref) {
+        asked.push(ref.members);
+        return ref.members?.[0] === 'DERIVED' ? 'derived' : undefined;
+      },
+    };
+    const ref = { id: 'x', kind: 'generator', caseId: 'c', slotKey: 's', members: ['SAVED'] };
+    const switched = percentSwitch([{ ...ref, groupBy: 'g' }], { generator: kind });
+    assert.deepEqual(asked, [['DERIVED']]);
+    assert.match(switched.refusal ?? '', /derived/);
+    ok('a % switch tests the narrowed pin, not the members it was saved with');
+  }
 }

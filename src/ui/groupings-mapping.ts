@@ -7,8 +7,8 @@
 //   * WHICH ENTITY the file groups, confirmed by the user, never settled by
 //     the header: a `Name,Grouping` generator file would otherwise load as an
 //     area mapping. The caller decides what each answer means.
-//   * WHICH COLUMNS are the key and the group (and, for interfaces, the
-//     optional DIRECTION column; absent means every member forward).
+//   * WHICH COLUMNS are the key and the group, and the optional DIRECTION
+//     column every entity offers; absent means every member forward (added).
 //
 // Each entity keeps its own column pane because its keys differ: generator
 // by name or (bus, unit); bus by number or (weak, repeatable) name; interface
@@ -21,7 +21,7 @@ import { resolveMembershipKey } from '../tables/generator/resolve';
 import type { GeneratorGroupMapping } from '../tables/generator/groups';
 import { resolveBusMembershipKey } from '../tables/bus/groups';
 import type { BusGroupMapping } from '../tables/bus/groups';
-import { directionSpellings } from '../tables/interface/groups';
+import { directionSpellings } from '../lookups/direction';
 import type { InterfaceGroupMapping } from '../tables/interface/groups';
 
 /** A file's first CSV line as its column list, trimmed and BOM-stripped. */
@@ -31,9 +31,10 @@ export function readCsvHeader(text: string): string[] {
 }
 
 /** The pane's answer: the entity, plus the column mapping where there is a
- * choice. Area has one fixed shape (`Name,Grouping`). */
+ * choice. Area has one fixed shape (`Name,Grouping`), and answers with the
+ * direction column the user chose, or null for none. */
 export type GroupingsMappingChoice =
-  | { entity: 'area' }
+  | { entity: 'area'; direction: string | null }
   | { entity: 'generator'; mapping: GeneratorGroupMapping }
   | { entity: 'bus'; mapping: BusGroupMapping }
   | { entity: 'interface'; mapping: InterfaceGroupMapping };
@@ -119,9 +120,13 @@ export function showGroupingsMapping(
     const fallback = header.find((column) => column !== groupColumn) || '';
     const interfaceColumn = firstPresent(header, INTERFACE_COLUMN_SPELLINGS);
     const directionColumn = firstPresent(header, DIRECTION_COLUMN_SPELLINGS);
+    // An Area file's first two cells are the name and the group, so only a
+    // column after them can carry a direction.
+    const areaColumns = header.slice(2);
+    const areaDirectionColumn = firstPresent(areaColumns, DIRECTION_COLUMN_SPELLINGS);
     // Starts on whether the file has a likely direction column. Cells are
     // never inferred from; no column means every member forward.
-    let hasDirection = directionColumn !== '';
+    let hasDirection = entity === 'area' ? areaDirectionColumn !== '' : directionColumn !== '';
 
     const selected = {
       name: nameColumn,
@@ -131,6 +136,7 @@ export function showGroupingsMapping(
       busName: busNameColumn || fallback,
       iface: interfaceColumn || fallback,
       direction: directionColumn || fallback,
+      areaDirection: areaDirectionColumn || areaColumns[0] || '',
       group: groupColumn,
     };
 
@@ -212,6 +218,8 @@ export function showGroupingsMapping(
     entityGroup.addEventListener('change', (event) => {
       const value = (event.target as HTMLInputElement).value;
       entity = value === 'area' || value === 'bus' || value === 'interface' ? value : 'generator';
+      // Each entity looks for its own likely column, so the choice restarts.
+      hasDirection = entity === 'area' ? areaDirectionColumn !== '' : directionColumn !== '';
       paint();
     });
     if (!askEntity) {
@@ -300,13 +308,20 @@ export function showGroupingsMapping(
 
     const interfaceVocab = document.createElement('p');
     interfaceVocab.className = 'modal-subtitle';
-    const spellings = directionSpellings();
     interfaceVocab.textContent =
       'A monitored interface carries a direction: a path exported A→B and one exported ' +
       'B→A are the same physics with opposite signs, so a group says which way each ' +
-      `member counts. Write ${spellings.forward.slice(0, 3).join(', ')} or ` +
-      `${spellings.reversed.slice(0, 3).join(', ')}; a blank cell is forward.`;
+      'member counts.';
     interfaceColumnPane.appendChild(interfaceVocab);
+
+    // The direction row is every entity's: a member counts added or
+    // subtracted in its group's sum, whichever kind the group is.
+    const directionPane = document.createElement('div');
+    directionPane.className = 'mapping-column';
+    const spellings = directionSpellings();
+    const directionVocab = document.createElement('p');
+    directionVocab.className = 'modal-subtitle';
+    directionPane.appendChild(directionVocab);
 
     const directionGroup = document.createElement('div');
     directionGroup.className = 'mapping-group';
@@ -324,7 +339,8 @@ export function showGroupingsMapping(
       'No direction column — every member counts forward',
       'The file as the export measures it. Reverse members in the editor afterwards.',
     );
-    interfaceColumnPane.appendChild(directionGroup);
+    const noDirectionLabel = noDirectionRadio.parentElement?.querySelector('.modal-row-name');
+    directionPane.appendChild(directionGroup);
     directionGroup.addEventListener('change', (event) => {
       hasDirection = (event.target as HTMLInputElement).value === 'column';
       paint();
@@ -336,6 +352,7 @@ export function showGroupingsMapping(
       labelText: string,
       key: keyof typeof selected,
       host: HTMLElement = mappingColumn,
+      columns: readonly string[] = header,
     ): HTMLElement {
       const row = document.createElement('div');
       row.className = 'mapping-row';
@@ -344,7 +361,7 @@ export function showGroupingsMapping(
       label.textContent = labelText;
       const select = document.createElement('select');
       select.className = 'modal-filter';
-      for (const column of header) {
+      for (const column of columns) {
         const option = document.createElement('option');
         option.value = column;
         option.textContent = column;
@@ -371,8 +388,14 @@ export function showGroupingsMapping(
     const busGroupRow = selectRow('Group column', 'group', busColumnPane);
 
     const ifaceNameRow = selectRow('Interface name column', 'iface', interfaceColumnPane);
-    const ifaceDirectionRow = selectRow('Direction column', 'direction', interfaceColumnPane);
     selectRow('Group column', 'group', interfaceColumnPane);
+    const directionRow = selectRow('Direction column', 'direction', directionPane);
+    const areaDirectionRow = selectRow(
+      'Direction column',
+      'areaDirection',
+      directionPane,
+      areaColumns,
+    );
 
     const readout = document.createElement('p');
     readout.className = 'modal-readout';
@@ -389,7 +412,24 @@ export function showGroupingsMapping(
     confirm.textContent = 'Load';
     actions.append(cancel, confirm);
 
-    modal.append(entityGroup, mappingColumn, busColumnPane, interfaceColumnPane, readout, actions);
+    modal.append(
+      entityGroup,
+      mappingColumn,
+      busColumnPane,
+      interfaceColumnPane,
+      directionPane,
+      readout,
+      actions,
+    );
+
+    /** The direction column the user chose for the entity on screen, or null
+     * for none. An Area file with no column past its first two has none to
+     * offer. */
+    function chosenDirection(): string | null {
+      if (!hasDirection) return null;
+      if (entity === 'area') return areaColumns.length > 0 ? selected.areaDirection : null;
+      return selected.direction;
+    }
 
     function chosenInterfaceMapping(): InterfaceGroupMapping {
       return {
@@ -400,17 +440,32 @@ export function showGroupingsMapping(
     }
 
     function chosenBusMapping(): BusGroupMapping {
+      const direction = hasDirection ? { directionColumn: selected.direction } : {};
       return busKeyForm === 'id'
-        ? { key: { by: 'id', idColumn: selected.busId }, groupColumn: selected.group }
-        : { key: { by: 'name', nameColumn: selected.busName }, groupColumn: selected.group };
+        ? {
+            key: { by: 'id', idColumn: selected.busId },
+            groupColumn: selected.group,
+            ...direction,
+          }
+        : {
+            key: { by: 'name', nameColumn: selected.busName },
+            groupColumn: selected.group,
+            ...direction,
+          };
     }
 
     function chosenMapping(): GeneratorGroupMapping {
+      const direction = hasDirection ? { directionColumn: selected.direction } : {};
       return keyForm === 'name'
-        ? { key: { by: 'name', nameColumn: selected.name }, groupColumn: selected.group }
+        ? {
+            key: { by: 'name', nameColumn: selected.name },
+            groupColumn: selected.group,
+            ...direction,
+          }
         : {
             key: { by: 'bus-unit', busColumn: selected.bus, unitColumn: selected.unit },
             groupColumn: selected.group,
+            ...direction,
           };
     }
 
@@ -430,7 +485,8 @@ export function showGroupingsMapping(
       }
       if (entity === 'bus') {
         const key = busKeyForm === 'id' ? selected.busId : selected.busName;
-        if (key === selected.group) {
+        const columns = [key, selected.group, ...(hasDirection ? [selected.direction] : [])];
+        if (new Set(columns).size !== columns.length) {
           return 'Two roles name the same column — each role needs its own.';
         }
         if (busKeyForm === 'name' && input.hasBusList !== true) {
@@ -443,6 +499,7 @@ export function showGroupingsMapping(
       const columns = [
         selected.group,
         ...(keyForm === 'name' ? [selected.name] : [selected.bus, selected.unit]),
+        ...(hasDirection ? [selected.direction] : []),
       ];
       if (new Set(columns).size !== columns.length) {
         return 'Two roles name the same column — each role needs its own.';
@@ -480,12 +537,38 @@ export function showGroupingsMapping(
       hasDirectionRadio.checked = hasDirection;
       noDirectionRadio.checked = !hasDirection;
       ifaceNameRow.hidden = false;
-      ifaceDirectionRow.hidden = !hasDirection;
+
+      // Area's direction column is one of those past its name and group; a
+      // file with none has nothing to offer, so the whole row is withheld.
+      const offersDirection = entity !== 'area' || areaColumns.length > 0;
+      directionPane.hidden = !offersDirection;
+      directionRow.hidden = entity === 'area' || !hasDirection;
+      areaDirectionRow.hidden = entity !== 'area' || !hasDirection;
+      const preselected = entity === 'area' ? areaDirectionColumn : directionColumn;
+      if (noDirectionLabel) {
+        noDirectionLabel.textContent =
+          entity === 'interface'
+            ? 'No direction column — every member counts forward'
+            : 'No direction column — every member is added';
+      }
+      directionVocab.textContent =
+        (entity === 'interface'
+          ? `Write ${spellings.forward.slice(0, 3).join(', ')} or ` +
+            `${spellings.reversed.slice(0, 3).join(', ')}; a blank cell is forward.`
+          : 'A member counts into its group’s sum as added or subtracted. Write ' +
+            'added or subtracted (+1 and -1 read the same); a blank cell is added.') +
+        (entity !== 'interface' && preselected !== ''
+          ? ` This file has a “${preselected}” column, so the pane starts on reading it; ` +
+            'choose “No direction column” if it means something else.'
+          : '');
 
       const why = refusal();
       confirm.disabled = entity !== 'area' && why !== null;
       if (entity === 'area') {
-        readout.textContent = 'Loading as the Area Groups mapping — Name,Grouping.';
+        const column = chosenDirection();
+        readout.textContent =
+          'Loading as the Area Groups mapping — Name,Grouping' +
+          (column === null ? '.' : `, signs from “${column}”.`);
       } else if (why !== null) {
         readout.textContent = why;
       } else if (entity === 'interface') {
@@ -520,7 +603,7 @@ export function showGroupingsMapping(
 
     cancel.addEventListener('click', () => close(null));
     confirm.addEventListener('click', () => {
-      if (entity === 'area') close({ entity: 'area' });
+      if (entity === 'area') close({ entity: 'area', direction: chosenDirection() });
       else if (refusal() !== null) return;
       else if (entity === 'bus') close({ entity: 'bus', mapping: chosenBusMapping() });
       else if (entity === 'interface')

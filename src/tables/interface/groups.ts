@@ -20,18 +20,15 @@
 // The key is the interface NAME (the cube axis). There is no id row and no
 // list file, so there is no resolver and no kept-unresolved rows.
 
+import { directionOf, directionSpellings, signOf } from '../../lookups/direction';
+import type { Direction } from '../../lookups/direction';
 import { splitCsvLine } from '../../lookups/parse';
+
+export { signOf };
+export type { Direction };
 
 /** The `groupBy` marker of an interface-GROUP subject (see `BUS_GROUP_BY`). */
 export const INTERFACE_GROUP_BY = 'Interface Group';
-
-/** How a member counts into its group's sum. */
-export type Direction = 'forward' | 'reversed';
-
-/** The multiplier a direction is, which is what reaches the reduce. */
-export function signOf(direction: Direction): number {
-  return direction === 'reversed' ? -1 : 1;
-}
 
 /** One member of one group: the interface, and the direction it counts in. */
 export interface InterfaceMember {
@@ -60,31 +57,6 @@ export interface InterfaceGroupMapping {
   nameColumn: string;
   groupColumn: string;
   directionColumn?: string;
-}
-
-/**
- * The cells a direction column may carry: a STATED list, matched trimmed and
- * case-insensitively. Anything else refuses the row, quoting the cell: a
- * misread direction turns a sum into a difference that looks real. A blank
- * cell is `forward`.
- */
-const REVERSED_CELLS = new Set(['-1', '-', 'reverse', 'reversed', 'rev', 'r', 'negative']);
-const FORWARD_CELLS = new Set(['', '1', '+1', '+', 'forward', 'fwd', 'f', 'positive']);
-
-/** The direction a cell states, or undefined when it states neither. */
-export function directionOf(cell: string): Direction | undefined {
-  const text = cell.trim().toLowerCase();
-  if (REVERSED_CELLS.has(text)) return 'reversed';
-  if (FORWARD_CELLS.has(text)) return 'forward';
-  return undefined;
-}
-
-/** Every accepted spelling, for the mapping pane to show up front. */
-export function directionSpellings(): { forward: string[]; reversed: string[] } {
-  return {
-    forward: [...FORWARD_CELLS].filter((cell) => cell !== ''),
-    reversed: [...REVERSED_CELLS],
-  };
 }
 
 // ------------------------------------------------------------- the map

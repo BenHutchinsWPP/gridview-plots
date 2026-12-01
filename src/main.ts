@@ -106,6 +106,8 @@ import { CALC_TAB_ID, calcIdOf, isCalculationRef } from './calc/ids';
 import { NO_YEAR } from './app/boxes';
 import {
   computeFrame,
+  freshnessKey,
+  type BrowseFreshness,
   datesClearedOf,
   figureFilters,
   drawContextOf,
@@ -281,6 +283,9 @@ const drawSource: DrawSource = {
   busNames: views.busNames,
   busKv,
   interfaceRange: drawnLimits.interfaceRange,
+  // Every context draws a narrowed pin from the same members: one host, over
+  // the loaded tables, built where the drawer's tabs are wired.
+  narrowedMembers: (ref) => browseWiring.pinMembers(ref),
   calculation(id) {
     const calc = calcStore.get(id);
     const result = calc && calcEngine.result(id);
@@ -306,6 +311,28 @@ const overviewSource = lineSourceOf(
  * buffer set of its own: the drawn pool's keys and contents never move. */
 const exportContext = drawContextOf(drawSource, () => query.filters, createScratchPool());
 
+/** Everything the drawer's rebuild signature and a narrowed pin's cache are
+ * both keyed on, read now. */
+function freshnessNow(): BrowseFreshness {
+  const tables = [
+    ...views.areaRows(),
+    ...views.generatorRows(),
+    ...views.busRows(),
+    ...views.interfaceRows(),
+  ].map((row) => identityOf(row.data));
+  const cases = views.caseChoices().map((entry) => `${entry.id}=${entry.name}=${entry.label}`);
+  return {
+    lookups: allLookups(),
+    groupingsRev,
+    generatorGroupsRev,
+    busGroupsRev,
+    interfaceGroupsRev,
+    calculations: calcStore.rev(),
+    limits: { shared: limitsStore.sharedLimits(), cases: limitsStore.caseLimits() },
+    loaded: `${cases.join(',')}\u0001${tables.join(',')}`,
+  };
+}
+
 /** Compute the render as a frame (`src/app/render-frame.ts`), then paint it.
  * The frame fixes what is computed in which order; this fixes the paint order,
  * and `settle` must follow the charts, which are what ask for the whole year. */
@@ -325,15 +352,7 @@ function render(): void {
     boxScratch: (hours) =>
       boxScratch.length >= hours ? boxScratch : (boxScratch = createScratch(hours)),
     declareTabs: browseWiring.declareTabs,
-    freshness: {
-      lookups: allLookups(),
-      groupingsRev,
-      generatorGroupsRev,
-      busGroupsRev,
-      interfaceGroupsRev,
-      calculations: calcStore.rev(),
-      limits: { shared: limitsStore.sharedLimits(), cases: limitsStore.caseLimits() },
-    },
+    freshness: freshnessNow(),
     activeTabId: browseDrawer.activeTabId(),
   });
   browsePinLines = frame.pinLines;
@@ -464,6 +483,10 @@ async function downloadHourly(download: HourlyDownload): Promise<void> {
         resolve: (ref) => resolveDraw(exportContext, { ref, color: '#000000', dashed: false }),
         caseLabel: views.caseLabel,
         caseNames: views.caseNames,
+        get filters() {
+          return query.filters;
+        },
+        narrowedMembers: exportContext.narrowedMembers,
         spanOfRow,
         progress: (message) => setBusy(message),
         nextFrame,
@@ -529,9 +552,10 @@ function presentAreas(): Set<string> {
  * Apply an area `Groupings.csv`, RETURNING its account rather than publishing
  * it. A drop and the group editor give it different lifetimes, and a batch
  * account written later in the same drop would otherwise overwrite it.
+ * `direction` is the mapping pane's answer on a drop; the editor passes none.
  */
-function applyGroupings(csv: string): string[] {
-  const summary = setGroupings(csv);
+function applyGroupings(csv: string, direction?: string | null): string[] {
+  const summary = setGroupings(csv, direction);
   const account = groupingNotes(summary, 'Groupings updated');
   groupingsRev++;
   render();
@@ -639,7 +663,7 @@ const dropLoad = createDropLoad({
   loadGroupings(choice, text, fileName) {
     switch (choice.entity) {
       case 'area':
-        return applyGroupings(text);
+        return applyGroupings(text, choice.direction);
       case 'bus':
         return busEditing.loadFile(text, choice.mapping, fileName);
       case 'interface':
@@ -901,6 +925,7 @@ const browseWiring = createBrowseWiring({
   // Kept so a drop ranks only its own rows.
   ranks: createRankMemo(),
   query: () => query,
+  pinRevision: () => freshnessKey(freshnessNow()),
   areaMemberships,
   generatorMemberships,
   busMemberships,

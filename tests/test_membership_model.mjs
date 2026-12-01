@@ -298,6 +298,59 @@ ok('the CSV gains a third column only when one is asked for', () => {
   );
 });
 
+// ------------------------------------------- an optional mark column
+//
+// Area, Bus and Generator write a Sign column only once some member is
+// subtracted, so an unmarked membership saves the file an unmarked build did.
+// The model decides, and hands the answer to header, rows and kept rows alike.
+
+const signedCells = (name, group, marked, signed) =>
+  signed ? [name, group, marked ? 'subtracted' : 'added'] : [name, group];
+const signedHeader = (signed) => (signed ? 'Name,Grouping,Sign' : 'Name,Grouping');
+const keptRows = (signed) => [signed ? ['UNIT_K', 'Coal', 'subtracted'] : ['UNIT_K', 'Coal']];
+
+ok('an optional mark column writes today two cells per row while nothing is marked', () => {
+  assert.equal(
+    seed().toCsv(signedHeader, signedCells, [], { optional: true, extraSigned: false }),
+    'Name,Grouping\nUNIT_B,River\nUNIT_A,River\nUNIT_C,Coal\n',
+  );
+});
+
+ok('a marked pair writes the column on the header and on every row', () => {
+  const model = seed();
+  model.toggleMark('River', 'UNIT_A');
+  assert.equal(
+    model.toCsv(signedHeader, signedCells, [], { optional: true, extraSigned: false }),
+    'Name,Grouping,Sign\n' +
+      'UNIT_B,River,added\n' +
+      'UNIT_A,River,subtracted\n' +
+      'UNIT_C,Coal,added\n',
+  );
+});
+
+ok('a marked row kept outside the model writes the column on header, rows and kept rows', () => {
+  assert.equal(
+    seed().toCsv(signedHeader, signedCells, keptRows, { optional: true, extraSigned: true }),
+    'Name,Grouping,Sign\n' +
+      'UNIT_B,River,added\n' +
+      'UNIT_A,River,added\n' +
+      'UNIT_C,Coal,added\n' +
+      'UNIT_K,Coal,subtracted\n',
+  );
+  assert.equal(
+    seed().toCsv(signedHeader, signedCells, keptRows, { optional: true, extraSigned: false }),
+    'Name,Grouping\nUNIT_B,River\nUNIT_A,River\nUNIT_C,Coal\nUNIT_K,Coal\n',
+    'with nothing signed anywhere the kept row is written plain too',
+  );
+});
+
+ok('a column that is not optional is always written, as Interface does', () => {
+  assert.equal(
+    seed().toCsv(signedHeader, signedCells, [], { optional: false, extraSigned: false }),
+    'Name,Grouping,Sign\nUNIT_B,River,added\nUNIT_A,River,added\nUNIT_C,Coal,added\n',
+  );
+});
+
 // --------------------------------------------- the columns a kind adds
 //
 // A kind states the WHOLE row rather than a suffix, because column ORDER is
@@ -425,6 +478,28 @@ ok('with no load, Apply says only whether the membership changed', () => {
   assert.deepEqual(loads.applied(), { source: null, changed: false });
   model.addGroup('East');
   assert.deepEqual(loads.applied(), { source: null, changed: true });
+});
+
+// Bus composes header, rows and kept rows through busEditorShape/keptSigned,
+// so a kept -1 row alone signs the file and a kept name rides in a Name column.
+const { busEditorShape, keptSigned } = await import('../src/tables/bus/groups.ts');
+const busSave = (model, kept) => {
+  const shapeOf = (signed) => busEditorShape(kept, signed);
+  return model.toCsv(
+    (signed) => shapeOf(signed).columns.join(','),
+    (id, group, marked, signed) => shapeOf(signed).row(id, group, marked ? 'reversed' : 'forward'),
+    (signed) => kept.map((r) => shapeOf(signed).keptRow(r.name, r.group, r.direction ?? 'forward')),
+    { optional: true, extraSigned: keptSigned(kept) },
+  );
+};
+ok('the Bus shape signs the file for a kept -1 row alone, and names only when kept exist', () => {
+  const kept = [{ group: 'River', name: 'GHOST', reason: 'x', direction: 'reversed' }];
+  assert.equal(
+    busSave(seed(), kept),
+    'BusID,Name,Grouping,Sign\nUNIT_B,,River,added\nUNIT_A,,River,added\nUNIT_C,,Coal,added\n' +
+      ',GHOST,River,subtracted\n',
+  );
+  assert.equal(busSave(seed(), []), 'BusID,Grouping\nUNIT_B,River\nUNIT_A,River\nUNIT_C,Coal\n');
 });
 
 let failed = 0;

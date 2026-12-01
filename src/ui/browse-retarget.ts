@@ -39,9 +39,13 @@ import {
 
 /** The pin's filter context with what each variable-dependent filter was
  * chosen on, taken BEFORE the rewrite and never overwritten: the first
- * stamp is the truth however many switches follow. The Case is stamped the
- * first time the Case moves (`caseName` is the pin's Case before it does),
- * separately, so a pin that switched variable first still records it. */
+ * stamp is the truth however many switches follow. A pin frozen by this
+ * build was stamped at freeze, its Case, "% of range" and hours with it, so
+ * a switch adds nothing to it. A pin from an older build carries no stamp,
+ * so its first switch stamps the variable and unit, and the first Case move
+ * its Case (`caseName` is the pin's Case before it does), separately, so a
+ * pin that switched variable first still records it. A stamp is spread,
+ * never rebuilt, so fields it holds that this function does not name stay. */
 function stamped(ref: BrowseRowRef, caseName?: string): Pick<BrowseRowRef, 'filterContext'> {
   if (!ref.filterContext) return {};
   return {
@@ -89,7 +93,15 @@ export interface KindAnswers<D> {
  * offers by (the root's, since it keys that rule by tab). */
 export interface KindRetarget<D extends QuantityHolder = QuantityHolder> extends KindAnswers<D> {
   readonly rows: readonly RetargetRow<D>[];
-  combines(variable: string, data: D): boolean;
+  /** `ref` lets a kind tell an authored group from the Case bucket, which
+   * has no members to sign. */
+  combines(variable: string, data: D, ref?: BrowseRowRef): boolean;
+  /** `ref` as it would draw where it is asked about: a narrowed group pin
+   * carries the members it would draw there (its saved filters tested again
+   * on its bucket in that Case and variable), so `subjectIn` and
+   * `percentRefusal` answer for those and not for the members it was pinned
+   * with. Absent: every ref is its own. */
+  narrowed?(ref: BrowseRowRef): BrowseRowRef;
 }
 
 export type KindRetargets = Readonly<Record<string, KindRetarget>>;
@@ -100,6 +112,10 @@ interface PinTarget {
   readonly axisIndex: number;
   readonly label?: string;
 }
+
+/** The candidate ref as the kind says it would draw there. */
+const placedAt = (kind: KindRetarget, ref: BrowseRowRef): BrowseRowRef =>
+  kind.narrowed ? kind.narrowed(ref) : ref;
 
 const quantitiesOf = (data: QuantityHolder): readonly string[] =>
   data.metrics ?? (data.quantity !== undefined ? [data.quantity] : []);
@@ -119,10 +135,12 @@ export function targetOf(
   );
   if (holders.length !== 1) return null;
   const { slotKey, data } = holders[0];
-  if (ref.groupBy !== undefined && !kind.combines(variable, data)) return null;
+  if (ref.groupBy !== undefined && !kind.combines(variable, data, ref)) return null;
   // A % pin must still draw as %.
-  if (ref.perUnit && kind.percentRefusal?.(ref, data)) return null;
-  const at = kind.subjectIn(ref, data, variable);
+  if (ref.perUnit && kind.percentRefusal?.(placedAt(kind, { ...ref, caseId, slotKey }), data)) {
+    return null;
+  }
+  const at = kind.subjectIn(placedAt(kind, { ...ref, caseId, slotKey, variable }), data, variable);
   if (!at) return null;
   return {
     slotKey,
@@ -377,7 +395,9 @@ export function percentSwitch(pins: readonly BrowseRowRef[], kinds: KindRetarget
   if (pins.every((ref) => ref.perUnit === true)) return { on: true, next: false };
   for (const ref of pins) {
     const data = tableOf(kinds, ref);
-    const why = data && !ref.perUnit ? kinds[ref.kind]?.percentRefusal?.(ref, data) : undefined;
+    const kind = kinds[ref.kind];
+    const why =
+      data && kind && !ref.perUnit ? kind.percentRefusal?.(placedAt(kind, ref), data) : undefined;
     if (!why) continue;
     // Some pin cannot go to %; if others already are, the click brings them
     // back instead, so the set can always be made uniform.

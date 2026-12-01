@@ -644,6 +644,21 @@ ok('every DOM hook named in a comment is one the markup or the code carries', ()
   );
 });
 
+// The factor vocabulary and the reduce kernels sit below every kind; one
+// importing a kind would make a kind the owner of a shared rule.
+ok('the lookups directory imports no table kind', () => {
+  const lookupFiles = FILES.filter((f) => f.startsWith('src/lookups/'));
+  assert.ok(lookupFiles.includes('src/lookups/direction.ts'), 'the scan found the vocabulary');
+  const offenders = lookupFiles.filter((f) =>
+    /(?:from\s+|import\s*\(?\s*)'[./]*tables\//.test(read(f)),
+  );
+  assert.deepEqual(
+    offenders,
+    [],
+    'these lookup modules import a kind:\n  ' + offenders.join('\n  '),
+  );
+});
+
 // A figure is built from facets, which every kind already builds. A figure
 // module importing a kind would be the first step to a figure that branches
 // on one.

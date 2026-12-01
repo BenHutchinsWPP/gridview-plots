@@ -5,7 +5,7 @@
 // over the kind's row type so this module never learns what it holds.
 
 import { buildCalendar, buildMask, DAY_NAMES, YEAR_SLOT_HOURS } from '../model/calendar';
-import { setLabel } from '../model/date-range';
+import { normalize, setLabel } from '../model/date-range';
 import type { Filters } from '../model/types';
 
 /** What every kind's row already is, and all this scoping needs. */
@@ -83,6 +83,52 @@ export function filtersKey(filters: Filters): string {
     part(filters.seasons),
     part(filters.tou),
   ].join('/');
+}
+
+/**
+ * The hour filters a narrowed pin was frozen under, as a bundle saves them:
+ * a key only for a field that was set, each set a sorted, deduped array, the
+ * dates as `[start, end]` runs. Absent means every hour. Field names and
+ * shapes are wire format.
+ */
+export interface ChosenHours {
+  readonly years?: readonly number[];
+  readonly dates?: readonly (readonly [number, number])[];
+  readonly hoursOfDay?: readonly number[];
+  readonly daysOfWeek?: readonly number[];
+  readonly seasons?: readonly string[];
+  readonly tou?: readonly string[];
+}
+
+const sortedNumbers = (set: ReadonlySet<number>): number[] => [...set].sort((a, b) => a - b);
+const sortedWords = (set: ReadonlySet<string>): string[] => [...set].sort();
+
+/** The hour filters as a pin saves them; undefined when none is set. */
+export function chosenHoursOf(filters: Filters): ChosenHours | undefined {
+  const hours = {
+    ...(filters.years !== null ? { years: sortedNumbers(filters.years) } : {}),
+    ...(filters.dates !== null
+      ? { dates: filters.dates.map((run) => [run.start, run.end] as [number, number]) }
+      : {}),
+    ...(filters.hoursOfDay !== null ? { hoursOfDay: sortedNumbers(filters.hoursOfDay) } : {}),
+    ...(filters.daysOfWeek !== null ? { daysOfWeek: sortedNumbers(filters.daysOfWeek) } : {}),
+    ...(filters.seasons !== null ? { seasons: sortedWords(filters.seasons) } : {}),
+    ...(filters.tou !== null ? { tou: sortedWords(filters.tou) } : {}),
+  };
+  return Object.keys(hours).length === 0 ? undefined : hours;
+}
+
+/** The hour filters a saved pin names, every hour when it names none. The
+ * input is trusted: a restore reads it strictly first. */
+export function filtersOfChosen(hours: ChosenHours | undefined): Filters {
+  return {
+    years: hours?.years ? new Set(hours.years) : null,
+    dates: hours?.dates ? normalize(hours.dates.map(([start, end]) => ({ start, end }))) : null,
+    hoursOfDay: hours?.hoursOfDay ? new Set(hours.hoursOfDay) : null,
+    daysOfWeek: hours?.daysOfWeek ? new Set(hours.daysOfWeek) : null,
+    seasons: hours?.seasons ? new Set(hours.seasons) : null,
+    tou: hours?.tou ? new Set(hours.tou) : null,
+  };
 }
 
 /**

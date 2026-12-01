@@ -18,6 +18,7 @@ import { within } from './dom';
 import { browseDescriptor, browseTableCsv } from './browse-csv';
 import { longNote, wideColumnCount, wideWithheld, type HourlyLayout } from './hourly-csv';
 import type { YearSpan } from '../model/calendar';
+import type { Filters } from '../model/types';
 import {
   rememberModes,
   stripTabs,
@@ -116,6 +117,9 @@ export interface BrowseDrawerState {
   /** The hour filter the stats were computed under, as a sentence for the
    * CSV export's descriptor line. */
   readonly hourFilter: string;
+  /** The same hour filter as data: a grouped build stamps it on the filters
+   * it freezes, which a narrowed pin is tested over from then on. */
+  readonly filters: Filters;
   /** A Case's label (`caseLabel` in src/model/case-model.ts), for the
    * Selected tab and the CSV descriptor, which list pins from every Case. */
   readonly caseLabel: (caseId: string) => string;
@@ -180,6 +184,11 @@ export interface BrowseDrawerHandlers {
   onDownloadHourly?(download: HourlyDownload): void;
   /** Optional semantic color resolver for pinned rows. */
   resolveColor?(ref: BrowseRowRef): string | undefined;
+  /** A narrowed group pin's Filters cell, `shown` being the hours the rail
+   * keeps: what the host's `pinMembers` says the pin draws, a sentence of its
+   * own replacing the constraints when it draws other members than they name.
+   * Absent: each constraint as the pin saved it. */
+  pinFilters?(ref: BrowseRowRef, shown: Filters): string;
 }
 
 /** What an hourly download writes, as the tab showed it at the click. */
@@ -289,6 +298,14 @@ export function createBrowseDrawer(
     variables: [],
     variable: '',
     hourFilter: '',
+    filters: {
+      years: null,
+      dates: null,
+      hoursOfDay: null,
+      daysOfWeek: null,
+      seasons: null,
+      tou: null,
+    },
     caseLabel: (caseId) => caseId,
     spanOfRow: () => ({ firstYear: 0, numYears: 1 }),
     selectedVariable: () => ({ variables: [], variable: '' }),
@@ -536,7 +553,7 @@ export function createBrowseDrawer(
         ],
       };
     } else {
-      tab = carryFilterContext(tab, base, view);
+      tab = carryFilterContext(tab, base, view, latest.filters, latest.caseNames);
     }
     built.set(key, { tabId: id, grouped: true, tab });
     return tab;
@@ -764,9 +781,12 @@ export function createBrowseDrawer(
               computed: false,
               value: (row: number) => {
                 const ref = refs[row];
+                const told = handlers.pinFilters?.(ref, latest.filters);
+                if (told !== undefined) return told;
                 return (ref.filterContext ?? [])
                   .map(
-                    (entry) => `${entry.label}: ${pinnedConstraint(entry, ref, latest.caseNames)}`,
+                    (entry) =>
+                      `${entry.label}: ${pinnedConstraint(entry, ref, latest.caseNames, latest.filters)}`,
                   )
                   .join('; ');
               },

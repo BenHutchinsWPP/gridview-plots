@@ -13,6 +13,7 @@
 // never plotted). Reverse membership snapshots preserve those authored areas
 // for reference-list joins even when no Area table carries them.
 
+import { directionOf, signCell, signOf } from '../../lookups/direction';
 import { reverseMemberships } from '../../lookups/memberships';
 /**
  * Every area, in the order the loaded data lists them. This is the cube's
@@ -37,21 +38,93 @@ export function isOffAxis(area: string): boolean {
   return !AXIS.includes(area.trim());
 }
 
-/** The header the Area groupings editor writes, which is the whole of the
- * `Groupings.csv` shape. The drop classifier matches a first line against it. */
-export const EDITOR_CSV_HEADERS: readonly (readonly string[])[] = [['Name', 'Grouping']];
+/** The headers the Area groupings editor writes: `Groupings.csv`, and the same
+ * with a `Sign` column once some member is subtracted. The drop classifier
+ * matches a first line against them. Append-only: the editor reads `[0]` as
+ * its plain header. */
+export const EDITOR_CSV_HEADERS: readonly (readonly string[])[] = [
+  ['Name', 'Grouping'],
+  ['Name', 'Grouping', 'Sign'],
+];
 
-/** Ordered (area, group) pairs, exactly as a Groupings.csv carries them. */
-function parsePairs(csv: string): [string, string][] {
-  const pairs: [string, string][] = [];
-  const lines = csv.split(/\r?\n/).filter((line) => line.trim().length > 0);
+/** The header spelling that marks the factor column when the caller names none. */
+const SIGN_HEADER = 'sign';
+
+interface PairRow {
+  area: string;
+  grouping: string;
+  subtracted: boolean;
+}
+
+/**
+ * Ordered (area, group) pairs, exactly as a Groupings.csv carries them, with
+ * each pair's factor. `Name` and `Grouping` are the first two cells whatever
+ * they are called. The factor column is `direction` when named, none when
+ * null, and a header cell spelled `Sign` (past the first two) when undefined.
+ * A named column matches a header cell trimmed and case-blind. Throws, naming the line, on anything it cannot read, so a plausible wrong
+ * map is never built.
+ */
+function parsePairs(csv: string, direction: string | null | undefined): PairRow[] {
+  if (typeof csv !== 'string') {
+    throw new Error('The groupings are not CSV text — the mapping was left unchanged.');
+  }
+  const lines: { text: string; number: number }[] = [];
+  csv.split(/\r?\n/).forEach((text, i) => {
+    if (text.trim().length > 0) lines.push({ text, number: i + 1 });
+  });
+  const header = (lines[0]?.text ?? '').split(',').map((cell) => cell.trim());
+  let column = -1;
+  let columnName = '';
+  if (typeof direction === 'string') {
+    const wanted = direction.trim().toLowerCase();
+    column = header.findIndex((cell) => cell.toLowerCase() === wanted);
+    columnName = direction.trim();
+    if (column < 0) {
+      throw new Error(
+        `The mapping names a "${columnName}" column this file does not carry. Its columns read: ` +
+          `${header.length === 0 ? '(none)' : header.join(', ')}. The mapping was left unchanged.`,
+      );
+    }
+  } else if (direction === undefined) {
+    column = header.findIndex((cell, i) => i >= 2 && cell.toLowerCase() === SIGN_HEADER);
+    columnName = header[column] ?? '';
+  }
+  const pairs: PairRow[] = [];
+  const seen = new Map<string, boolean>();
   // lines[0] is the "Name,Grouping" header -- skip it.
   for (let i = 1; i < lines.length; i++) {
-    const [nameRaw, groupingRaw] = lines[i].split(',');
-    const name = (nameRaw ?? '').trim();
-    const grouping = (groupingRaw ?? '').trim();
-    if (!name || !grouping) continue;
-    pairs.push([name, grouping]);
+    const cells = lines[i].text.split(',');
+    const area = (cells[0] ?? '').trim();
+    const grouping = (cells[1] ?? '').trim();
+    if (!area || !grouping) continue;
+    let subtracted = false;
+    if (column >= 0) {
+      const cell = cells[column] ?? '';
+      const read = directionOf(cell);
+      if (read === undefined) {
+        throw new Error(
+          `Line ${lines[i].number}: the ${columnName} cell "${cell.trim()}" is neither added ` +
+            'nor subtracted — the mapping was left unchanged.',
+        );
+      }
+      subtracted = signOf(read) === -1;
+    }
+    if (subtracted && grouping === ALL_AREAS) {
+      throw new Error(
+        `Line ${lines[i].number}: "${ALL_AREAS}" is the whole axis and has nothing to ` +
+          'subtract from — the mapping was left unchanged.',
+      );
+    }
+    const key = `${grouping}\u0000${area}`;
+    const earlier = seen.get(key);
+    if (earlier !== undefined && earlier !== subtracted) {
+      throw new Error(
+        `Line ${lines[i].number}: "${area}" is both added and subtracted in group ` +
+          `"${grouping}" — the mapping was left unchanged.`,
+      );
+    }
+    seen.set(key, subtracted);
+    pairs.push({ area, grouping, subtracted });
   }
   return pairs;
 }
@@ -65,14 +138,26 @@ function parsePairs(csv: string): [string, string][] {
  */
 let groupToAreas = new Map<string, string[]>();
 
-function membershipFrom(pairs: [string, string][]): Map<string, string[]> {
-  const map = new Map<string, string[]>();
-  for (const [name, grouping] of pairs) {
-    const members = map.get(grouping);
-    if (!members) map.set(grouping, [name]);
-    else if (!members.includes(name)) members.push(name);
+/** group -> the members it subtracts, a subset of `groupToAreas`' lists. */
+let subtractedIn = new Map<string, Set<string>>();
+
+function membershipFrom(pairs: PairRow[]): {
+  members: Map<string, string[]>;
+  subtracted: Map<string, Set<string>>;
+} {
+  const members = new Map<string, string[]>();
+  const subtracted = new Map<string, Set<string>>();
+  for (const { area, grouping, subtracted: minus } of pairs) {
+    const list = members.get(grouping);
+    if (!list) members.set(grouping, [area]);
+    else if (!list.includes(area)) list.push(area);
+    if (minus) {
+      const set = subtracted.get(grouping);
+      if (set) set.add(area);
+      else subtracted.set(grouping, new Set([area]));
+    }
   }
-  return map;
+  return { members, subtracted };
 }
 
 /**
@@ -91,6 +176,36 @@ export function groupingNames(): string[] {
 export function areasIn(grouping: string): string[] {
   const name = grouping.trim();
   return groupToAreas.get(name) ?? (name === ALL_AREAS ? allAreas() : []);
+}
+
+/**
+ * Each member's factor in a group: its areas with their signs, or with
+ * `frozen` exactly those keys, +1 for one the map no longer holds. The sign
+ * is always the map's, never a pin's.
+ */
+export function coefficientsOfGroup(
+  group: string,
+  frozen?: readonly string[],
+): Map<string, 1 | -1> {
+  const minus = subtractedIn.get(group.trim());
+  const sign = (area: string): 1 | -1 => (minus?.has(area) ? -1 : 1);
+  return new Map((frozen ?? areasIn(group)).map((area) => [area, sign(area)]));
+}
+
+/** Whether any group subtracts a member. */
+export function anyGroupSubtracts(): boolean {
+  return subtractedIn.size > 0;
+}
+
+/** Whether saved groupings text subtracts a member: what a bundle's version
+ * turns on (`SUBTRACTING_VERSION`). Text that does not read subtracts
+ * nothing, since the restore refuses it anyway. */
+export function groupingsTextSubtracts(csv: string): boolean {
+  try {
+    return parsePairs(csv, undefined).some((pair) => pair.subtracted);
+  } catch {
+    return false;
+  }
 }
 
 export interface GroupingSummary {
@@ -119,22 +234,32 @@ function summarizeGroupings(axis: readonly string[]): GroupingSummary {
  * Replace group membership from a Groupings.csv the user supplied at runtime,
  * or from the editor.
  */
-export function setGroupings(csv: string): GroupingSummary {
-  const parsed = membershipFrom(parsePairs(csv));
-  if (parsed.size === 0) {
+export function setGroupings(csv: string, direction?: string | null): GroupingSummary {
+  const parsed = membershipFrom(parsePairs(csv, direction));
+  if (parsed.members.size === 0) {
     throw new Error('That file has no Name,Grouping rows — the mapping was left unchanged.');
   }
-  groupToAreas = parsed;
+  groupToAreas = parsed.members;
+  subtractedIn = parsed.subtracted;
   return summarizeGroupings(AXIS);
 }
 
 /** The current mapping back as a Groupings.csv: one row per (area, group)
  * pair, so a many-to-many mapping round-trips through the file, the editor
- * and a saved bundle unchanged. ALL_AREAS is not in it -- it is computed. */
+ * and a saved bundle unchanged; a `Sign` column appears only when some member
+ * is subtracted. ALL_AREAS is not in it -- it is computed. */
 export function exportGroupings(): string {
-  const lines = ['Name,Grouping'];
+  const signed = anyGroupSubtracts();
+  const lines = [signed ? 'Name,Grouping,Sign' : 'Name,Grouping'];
   for (const [grouping, members] of groupToAreas) {
-    for (const area of members) lines.push(`${area},${grouping}`);
+    for (const area of members) {
+      const base = `${area},${grouping}`;
+      lines.push(
+        signed
+          ? `${base},${signCell(subtractedIn.get(grouping)?.has(area) ? 'reversed' : 'forward')}`
+          : base,
+      );
+    }
   }
   return lines.join('\n') + '\n';
 }

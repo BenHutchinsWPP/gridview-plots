@@ -19,12 +19,19 @@
 import {
   allAreas,
   areasIn,
+  coefficientsOfGroup,
   groupingNames,
   isOffAxis,
   ALL_AREAS,
   EDITOR_CSV_HEADERS,
 } from '../groupings';
-import { showMembershipEditor, type EditorApplied } from '../../../ui/membership-editor';
+import { signCell } from '../../../lookups/direction';
+import {
+  showMembershipEditor,
+  type EditorApplied,
+  type MemberMark,
+} from '../../../ui/membership-editor';
+import type { MarkKey } from '../../../ui/membership-model';
 
 export interface GroupEditorInput {
   /** Areas that carry data in the loaded cases. Empty before any case is
@@ -41,10 +48,24 @@ export function showGroupEditor(input: GroupEditorInput): Promise<EditorApplied<
   const axis = [...allAreas()].sort((a, b) => a.localeCompare(b));
 
   const initial = new Map<string, readonly string[]>();
+  const marks: MarkKey[] = [];
   for (const name of groupingNames()) {
     // ALL_AREAS is computed from the axis, so it is not a group to edit.
-    if (name !== ALL_AREAS) initial.set(name, areasIn(name).slice());
+    if (name === ALL_AREAS) continue;
+    initial.set(name, areasIn(name).slice());
+    for (const [area, sign] of coefficientsOfGroup(name)) if (sign === -1) marks.push([name, area]);
   }
+
+  const memberMark: MemberMark = {
+    label: (marked) => (marked ? 'Subtracted' : 'Added'),
+    title: (marked) =>
+      marked
+        ? 'Counted × −1: subtracted from the group’s sum. Click to add it instead.'
+        : 'Counted × +1, added to the group’s sum. Click to subtract it.',
+    csv: (marked) => signCell(marked ? 'reversed' : 'forward'),
+    initial: marks,
+    optionalColumn: true,
+  };
 
   return showMembershipEditor<string>({
     title: 'Edit groupings',
@@ -60,7 +81,8 @@ export function showGroupEditor(input: GroupEditorInput): Promise<EditorApplied<
     reserved: new Set([ALL_AREAS]),
     confirmLabel: 'Apply groupings',
     downloadName: 'Groupings.csv',
-    csvHeader: () => EDITOR_CSV_HEADERS[0].join(','),
+    csvHeader: (signed) => EDITOR_CSV_HEADERS[signed ? 1 : 0].join(','),
+    memberMark,
     /** Why an area cannot be plotted, or null when it can. Two different
      * problems that both read as "this name is in the group and nothing comes
      * out of it", so they are told apart in the flag itself. */
@@ -72,6 +94,13 @@ export function showGroupEditor(input: GroupEditorInput): Promise<EditorApplied<
     onLoadCsv(text, api) {
       api.close(text);
     },
-    result: (model) => model.toCsv(EDITOR_CSV_HEADERS[0].join(',')),
+    result: (model) =>
+      model.toCsv(
+        (signed) => EDITOR_CSV_HEADERS[signed ? 1 : 0].join(','),
+        (area, group, marked, signed) =>
+          signed ? [area, group, memberMark.csv(marked)] : [area, group],
+        [],
+        { optional: true, extraSigned: false },
+      ),
   });
 }

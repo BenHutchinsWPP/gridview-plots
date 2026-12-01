@@ -28,7 +28,7 @@ import {
   bucketLabelFor,
   bucketedReduce,
   isBucketable,
-  reduceMembers,
+  reduceSignedMembers,
 } from '../../../lookups/reduce';
 import type { LookupColumn, LookupTable } from '../../../lookups/types';
 import { CASE_GROUP_BY } from '../../../series/model';
@@ -52,7 +52,7 @@ import {
   type BrowseTab,
 } from '../../../ui/browse-model';
 import { planeLength, planeStart } from '../kernels';
-import { BUS_GROUP_BY, busGroupNames, busesInGroup } from '../groups';
+import { BUS_GROUP_BY, busGroupNames, busesInGroup, coefficientsOfGroup } from '../groups';
 import { busLabel, spatialOf, spatialRefusal, unitOf, type SpatialRule } from '../rules';
 import type { BusTable } from '../types';
 import { MEMBER_NOUN as BUS_NOUN } from '../series';
@@ -107,6 +107,8 @@ export interface BusBrowseInput {
   keep?: ReadonlySet<string>;
   /** "% of range": stats of each series over its own peak, as ratios. */
   perUnit?: boolean;
+  /** Only these bus ids are listed, dropped before ranking. */
+  only?: ReadonlySet<string | number>;
 }
 
 /** Each bucket's members after a filter (label -> ids, axis order), for
@@ -221,6 +223,7 @@ export function buildBusTab(input: BusBrowseInput): BrowseTab {
       else axis.set(id, index);
     });
     const push = (id: number, axisIndex: number, listRow: number): void => {
+      if (input.only !== undefined && !input.only.has(id)) return;
       // The export's name where it carries the bus, else the list's.
       const exported = axisIndex >= 0 ? table.data.names[axisIndex] : '';
       const listed = listRow >= 0 && nameColumn ? cellValue(nameColumn, listRow) : null;
@@ -472,12 +475,12 @@ function groupTabRows(
 
       const hours = planeLength(table.data);
       const summed = seriesScratch.subarray(0, hours);
-      const contributing = reduceMembers(
+      const contributing = reduceSignedMembers(
         table.data.cube,
         hours,
         table.data.presence,
         table.data.buses,
-        new Set<string | number>(scopedMembers),
+        coefficientsOfGroup(groupName, scopedMembers),
         summed,
       );
       if (contributing === 0) continue;

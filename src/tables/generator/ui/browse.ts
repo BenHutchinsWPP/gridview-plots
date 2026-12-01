@@ -55,17 +55,25 @@ import {
   bucketLabelFor,
   bucketedReduce,
   isBucketable,
-  reduceMembers,
+  reduceSignedMembers,
 } from '../../../lookups/reduce';
-import { GENERATOR_GROUP_BY, generatorGroupNames, unitsInGroup } from '../groups';
+import {
+  GENERATOR_GROUP_BY,
+  coefficientsOfGroup,
+  generatorGroupNames,
+  unitsInGroup,
+} from '../groups';
 import { GENERATOR_DERIVED, derivedAttribute } from '../derived';
 import type { GeneratorTable } from '../types';
 import {
   MEMBER_NOUN as UNIT_NOUN,
   MAX_CAP_COLUMN,
   capsOf,
+  capsRefusal,
   caplessNote,
-  hasMaxCap,
+  lacksCap,
+  signedCapsOf,
+  type SignedRow,
   isPower,
   rangeNeedsList,
 } from '../series';
@@ -119,6 +127,9 @@ export interface GeneratorBrowseInput {
   perUnit?: boolean;
   /** See `keptRowKeys` in src/ui/browse-model.ts. */
   keep?: ReadonlySet<string>;
+  /** Only these units are listed, dropped before ranking, so a
+   * few rows' cells never cost a whole table. */
+  only?: ReadonlySet<string | number>;
 }
 
 /** Each bucket's members after a filter (label -> names, axis order): the
@@ -153,6 +164,7 @@ interface GeneratorTabCtx {
   scratch: Float32Array | undefined;
   memo: RankMemo | undefined;
   keep: ReadonlySet<string> | undefined;
+  only: ReadonlySet<string | number> | undefined;
   notes: string[];
   quantity: string;
   unit: string;
@@ -176,7 +188,13 @@ interface GeneratorTabCtx {
    * usable max cap is remembered for `caplessNote` whenever the others'
    * caps are the divisor, since that is when it can read over 100%. */
   capsOfSummed: (names: readonly (string | number)[]) => RangeLimits;
+  /** `capsOfSummed` for an authored group: each unit's sign flips its caps.
+   * A refusal (no positive upper cap) is returned and its units are not
+   * remembered as capless, since the row is not drawn. */
+  capsOfGroup: (group: string, names: readonly string[]) => { caps: RangeLimits; refusal?: string };
   capless: Set<string | number>;
+  /** Subtracted units that left a cap out, named by `caplessNote`. */
+  subtractedCapless: Set<string | number>;
 }
 
 /**
@@ -212,20 +230,47 @@ export function buildGeneratorTab(input: GeneratorBrowseInput): BrowseTab {
   const capsFor = (rows: Iterable<number>): RangeLimits =>
     isPower(unit) ? capsOf(list, rows) : {};
   const capless = new Set<string | number>();
-  const capsOfSummed = (names: readonly (string | number)[]): RangeLimits => {
-    const rows: number[] = [];
+  const subtractedCapless = new Set<string | number>();
+  // A group with `signs` reads each unit's caps flipped when it is subtracted.
+  const summedCaps = (names: readonly (string | number)[], signs?: ReadonlyMap<string, 1 | -1>) => {
+    const rows: SignedRow[] = [];
     const missing: (string | number)[] = [];
+    const missingSubtracted: (string | number)[] = [];
     for (const name of names) {
       const row = list?.index.get(name);
-      if (row !== undefined) rows.push(row);
-      if (!hasMaxCap(list ?? undefined, row)) missing.push(name);
+      const sign = signs?.get(String(name)) ?? 1;
+      if (row !== undefined) rows.push({ row, sign });
+      if (lacksCap(list ?? undefined, row, sign)) {
+        (sign === 1 ? missing : missingSubtracted).push(name);
+      }
     }
-    const caps = capsFor(rows);
+    const caps = isPower(unit) ? signedCapsOf(list, rows) : {};
+    return { caps, missing, missingSubtracted };
+  };
+  const remember = (
+    caps: RangeLimits,
+    missing: readonly (string | number)[],
+    missingSubtracted: readonly (string | number)[] = [],
+  ) => {
     // All capless is the peak fallback, which cannot pass 100%.
     if (typeof caps.upper === 'number' && !Number.isNaN(caps.upper)) {
       for (const name of missing) capless.add(name);
+      for (const name of missingSubtracted) subtractedCapless.add(name);
     }
+  };
+  const capsOfSummed = (names: readonly (string | number)[]): RangeLimits => {
+    const { caps, missing } = summedCaps(names);
+    remember(caps, missing);
     return caps;
+  };
+  const capsOfGroup = (group: string, names: readonly string[]) => {
+    const { caps, missing, missingSubtracted } = summedCaps(
+      names,
+      coefficientsOfGroup(group, names),
+    );
+    const refusal = isPower(unit) ? capsRefusal(group, caps) : undefined;
+    if (!refusal) remember(caps, missing, missingSubtracted);
+    return { caps, refusal };
   };
 
   if (areas !== null && !areaColumn) {
@@ -249,6 +294,7 @@ export function buildGeneratorTab(input: GeneratorBrowseInput): BrowseTab {
     scratch: input.scratch,
     memo: input.memo,
     keep,
+    only: input.only,
     notes,
     quantity,
     unit,
@@ -263,7 +309,9 @@ export function buildGeneratorTab(input: GeneratorBrowseInput): BrowseTab {
     maxCapColumn,
     capsFor,
     capsOfSummed,
+    capsOfGroup,
     capless,
+    subtractedCapless,
   };
 
   if (input.isGroupTab) return groupTabRows(ctx);
@@ -282,7 +330,8 @@ export function buildGeneratorTab(input: GeneratorBrowseInput): BrowseTab {
 function groupTabRows(ctx: GeneratorTabCtx): BrowseTab {
   const { tables, list, areas, scratch, keep, notes, quantity, unit, spatial, areaColumn } = ctx;
   const caseLabelOf = caseLabelsOf(tables);
-  const { isPerUnit, effectiveUnit, capsOfSummed, capless } = ctx;
+  const { isPerUnit, effectiveUnit, capsOfGroup, capless, subtractedCapless } = ctx;
+  const refused = new Set<string>();
   const actions = [{ id: 'edit-groups', label: 'Edit groups…' }];
   const groupsTabId = 'generator-groups';
   const groupsTabLabel = 'Generator Groups';
@@ -389,12 +438,12 @@ function groupTabRows(ctx: GeneratorTabCtx): BrowseTab {
 
       const hours = planeLength(table.data);
       const summed = seriesScratch.subarray(0, hours);
-      const contributing = reduceMembers(
+      const contributing = reduceSignedMembers(
         table.data.cube,
         hours,
         table.data.presence,
         table.data.generators,
-        new Set(scopedMembers),
+        coefficientsOfGroup(groupName, scopedMembers),
         summed,
       );
       if (contributing === 0) continue;
@@ -402,8 +451,14 @@ function groupTabRows(ctx: GeneratorTabCtx): BrowseTab {
       let series = summed;
       if (isPerUnit) {
         // The caps of the members just summed, so capacity the sum skipped
-        // is not divided by -- the rule a group-by bucket follows.
-        series = normalizedCopy(summed, capsOfSummed(scopedMembers), rangeScratch);
+        // is not divided by -- the rule a group-by bucket follows. A group
+        // with no positive summed cap has no % of range and is left out.
+        const { caps, refusal } = capsOfGroup(groupName, scopedMembers);
+        if (refusal) {
+          refused.add(tables.length > 1 ? `${table.caseLabel}: ${refusal}` : refusal);
+          continue;
+        }
+        series = normalizedCopy(summed, caps, rangeScratch);
       }
       const n = applyMask(series, table.mask, gatheredScratch);
       const s = stats(gatheredScratch, n);
@@ -441,7 +496,8 @@ function groupTabRows(ctx: GeneratorTabCtx): BrowseTab {
     notes: [
       'Ticking a group row draws the aggregate series across its member units. A unit can ' +
         'sit in several groups, so these rows do not sum to a fleet.',
-      ...caplessNote(capless, 'a row'),
+      ...caplessNote(capless, 'a row', subtractedCapless),
+      ...refused,
       ...notes,
     ],
     actions,
@@ -687,6 +743,7 @@ function ungroupedRows(ctx: GeneratorTabCtx): BrowseTab {
       return index !== undefined && table.data.presence[index] === 1 ? index : -1;
     };
     const push = (name: string, axisIndex: number, listRow: number): void => {
+      if (ctx.only !== undefined && !ctx.only.has(name)) return;
       refs.push(
         withRowId({
           kind: 'generator',

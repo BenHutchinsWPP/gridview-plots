@@ -15,11 +15,14 @@ import { AREAS } from './test_fixtures.mjs';
 
 const coverageRegistry = await import('../src/tables/registry.ts');
 const { restoreBundle, readBundleFile } = await import('../src/storage/store.ts');
-const { buildManifest, casesFromManifest, BUNDLE_VERSION } =
+const { buildManifest, casesFromManifest, BUNDLE_VERSION, SUBTRACTING_VERSION } =
   await import('../src/storage/envelope.ts');
 const { migrateManifest } = await import('../src/storage/legacy.ts');
 const { CaseStore, caseLabel, rowsOfKind, slotKey } = await import('../src/model/case-model.ts');
-const { restorePins, rowIdOf } = await import('../src/ui/browse-model.ts');
+const { restorePins, rowIdOf, savePins } = await import('../src/ui/browse-model.ts');
+const { pinnedConstraint } = await import('../src/ui/browse-model.ts');
+const { retargetPercent } = await import('../src/ui/browse-retarget.ts');
+const { pinMembers } = await import('../src/app/pin-members.ts');
 const { createCalculationStore, calculationRef } = await import('../src/calc/model.ts');
 const { saveCalculations, restoreCalculations } = await import('../src/calc/envelope.ts');
 const { parseFormula } = await import('../src/calc/expr.ts');
@@ -27,7 +30,8 @@ const { resolveDraws } = await import('../src/app/draw.ts');
 const { createSeriesPool } = await import('../src/series/pool.ts');
 const { buildInterfaceTab } = await import('../src/tables/interface/ui/browse.ts');
 const { buildAreaTab } = await import('../src/tables/area/ui/browse.ts');
-const { allAreas, setAxis, setGroupings } = await import('../src/tables/area/groupings.ts');
+const { allAreas, setAxis, setGroupings, exportGroupings, coefficientsOfGroup } =
+  await import('../src/tables/area/groupings.ts');
 const { readSessionReference } = await import('../src/session/reference.ts');
 const { createLimitsStore } = await import('../src/limits/store.ts');
 const { restoreCaseLimits, serializeLimits } = await import('../src/limits/envelope.ts');
@@ -393,6 +397,78 @@ check('a non-empty top-level groupings string round-trips unchanged', () => {
   assert.equal(bundle.cases, undefined, 'the lossy single-table view is gone, not hidden');
 });
 
+check('a signed groupings map round-trips through a bundle and is adopted with its signs', () => {
+  const signed =
+    'Name,Grouping,Sign\nSAMPLE_AREA_1,SAMPLE_ZONE_N,added\nSAMPLE_AREA_2,SAMPLE_ZONE_N,subtracted\n';
+  const { bundle } = roundTrip([studyCase()], signed);
+  assert.equal(bundle.groupings, signed);
+  assert.deepEqual(bundle.warnings, []);
+  setGroupings(bundle.groupings);
+  assert.deepEqual(
+    [...coefficientsOfGroup('SAMPLE_ZONE_N')],
+    [
+      ['SAMPLE_AREA_1', 1],
+      ['SAMPLE_AREA_2', -1],
+    ],
+  );
+  // What a save writes from that map is the CSV the bundle carried.
+  assert.equal(exportGroupings(), signed);
+  setGroupings(GROUPINGS_CSV);
+  assert.equal(exportGroupings(), GROUPINGS_CSV, 'a map that subtracts nothing writes two columns');
+});
+
+// A build before the member factor reads a subtracted member as added and
+// refuses any version above 4, so a bundle that subtracts is version 5 and
+// every other bundle stays 4, readable by it.
+check('a bundle is version 5 only when an Area, Generator or Bus group subtracts', () => {
+  assert.equal(SUBTRACTING_VERSION, 5);
+  const signed =
+    'Name,Grouping,Sign\nSAMPLE_AREA_1,SAMPLE_ZONE_N,added\nSAMPLE_AREA_2,SAMPLE_ZONE_N,subtracted\n';
+  const allAdded =
+    'Name,Grouping,Sign\nSAMPLE_AREA_1,SAMPLE_ZONE_N,added\nSAMPLE_AREA_2,SAMPLE_ZONE_N,added\n';
+  const versionOf = (contents) => buildManifest([studyCase()], contents).manifest.version;
+  assert.equal(versionOf({ groupings: GROUPINGS_CSV }), BUNDLE_VERSION);
+  assert.equal(versionOf({ groupings: allAdded }), BUNDLE_VERSION, 'a Sign column of all added');
+  assert.equal(versionOf({ groupings: signed }), SUBTRACTING_VERSION);
+  const generator = {
+    mapping: { key: { by: 'name', nameColumn: 'Name' }, groupColumn: 'Grouping' },
+    members: [['SAMPLE_GG', ['SAMPLE_GEN_1', 'SAMPLE_GEN_2']]],
+    unresolved: [{ group: 'SAMPLE_GG', busId: '90009', unitId: '1', reason: 'SAMPLE_ no unit' }],
+  };
+  const bus = {
+    mapping: { key: { by: 'id', idColumn: 'BusID' }, groupColumn: 'Grouping' },
+    members: [['SAMPLE_BG', [90001, 90002]]],
+    unresolved: [{ group: 'SAMPLE_BG', name: 'SAMPLE_BUS_X', reason: 'SAMPLE_ no bus' }],
+  };
+  assert.equal(versionOf({ generatorGroups: generator, busGroups: bus }), BUNDLE_VERSION);
+  assert.equal(
+    versionOf({ generatorGroups: { ...generator, reversed: [['SAMPLE_GG', []]] } }),
+    BUNDLE_VERSION,
+    'an empty reversed list subtracts nothing',
+  );
+  assert.equal(
+    versionOf({ generatorGroups: { ...generator, reversed: [['SAMPLE_GG', ['SAMPLE_GEN_2']]] } }),
+    SUBTRACTING_VERSION,
+  );
+  assert.equal(
+    versionOf({ busGroups: { ...bus, reversed: [['SAMPLE_BG', [90002]]] } }),
+    SUBTRACTING_VERSION,
+  );
+  assert.equal(
+    versionOf({
+      busGroups: { ...bus, unresolved: [{ ...bus.unresolved[0], direction: 'reversed' }] },
+    }),
+    SUBTRACTING_VERSION,
+    'a subtracted kept row subtracts once a list resolves it',
+  );
+  // And this build reads a version 5 bundle back, signs and all.
+  const { wire, bundle } = roundTrip([studyCase()], signed);
+  assert.equal(wire.version, SUBTRACTING_VERSION);
+  assert.equal(bundle.groupings, signed);
+  assert.deepEqual(bundle.warnings, []);
+  assert.deepEqual(migrateManifest(wire, []).warnings, [], 'no migration note for a 5');
+});
+
 check('an absent groupings mapping restores as null, not as an empty string', () => {
   const { manifest, wire, bundle } = roundTrip([studyCase()], null);
   assert.equal('groupings' in manifest, false);
@@ -729,9 +805,9 @@ check('a version newer than this build is refused by name, never parsed', () => 
   const { manifest, cubes } = buildManifest([studyCase()], { groupings: GROUPINGS_CSV });
   const wire = JSON.parse(JSON.stringify(manifest));
   const blocks = toCaseBlocks(wire, cubes);
-  wire.version = 5;
-  assert.throws(() => casesFromManifest(wire, blocks), /version 5.*version 4.*Upgrade the app/);
-  assert.throws(() => migrateManifest(wire, blocks), /version 5.*version 4.*Upgrade the app/);
+  wire.version = 6;
+  assert.throws(() => casesFromManifest(wire, blocks), /version 6.*version 5.*Upgrade the app/);
+  assert.throws(() => migrateManifest(wire, blocks), /version 6.*version 5.*Upgrade the app/);
 });
 
 check('an older (legacy) version is refused here — migration happens earlier, not a guess', () => {
@@ -1230,6 +1306,7 @@ function drawPins(store, pins) {
       generatorRows: () => [],
       busNames: () => new Map(),
       busKv: () => null,
+      narrowedMembers: () => undefined,
       lines: createSeriesPool(),
     },
     pins.map((pin) => ({ ref: pin.ref, color: pin.color, dashed: false })),
@@ -1265,10 +1342,10 @@ function liveIds(store, caseId) {
   }
   const areaInput = { tables: [at('area ')], variable: 'Load (MWh)', areas: null };
   for (const row of buildAreaTab(areaInput).rows) ids.add(row.id);
-  // Scoped to AREA01, which is what narrows Zone 1 to the member set the
-  // group pin froze.
-  const narrowed = { ...areaInput, areas: new Set(['AREA01']), isGroupTab: true };
-  for (const row of buildAreaTab({ ...narrowed, groupBy: 'Group' }).rows) {
+  // The group pin froze its members under a filter saved only as text, so it
+  // draws the whole live group and takes that group's row id.
+  const groups = { ...areaInput, isGroupTab: true };
+  for (const row of buildAreaTab({ ...groups, groupBy: 'Group' }).rows) {
     ids.add(row.id);
   }
   return ids;
@@ -1335,6 +1412,236 @@ check('a bundle saved with id-keyed selections still restores its pins', () => {
     assert.ok(inScope.has(pin.ref.id), `${pin.ref.id} is rebuilt, not spliced`);
   }
   assert.equal(drawPins(store, pins).length, 3, 'and every one draws');
+});
+
+// ---------------------------------------- a narrowed pin's saved filters
+//
+// A narrowed group pin saves each filter it was pinned under as data, with
+// what it was chosen on. A bundle is untrusted input: a filter or stamp this
+// build could not have written restores as `filter: null`, which draws the
+// saved members, and never throws.
+
+/** A narrowed generator pin as this build saves it. */
+function narrowedPin() {
+  return {
+    case: 0,
+    ref: {
+      kind: 'generator',
+      slotKey: 'generator Energy (MWh)',
+      entity: 'Unrecognised',
+      label: 'Unrecognised',
+      variable: 'Energy (MWh)',
+      unit: 'MWh',
+      axisIndex: -1,
+      groupBy: 'Fuel Type (Cleaned)',
+      groupValue: 'Unrecognised',
+      members: ['SAMPLE_GEN_1', 'SAMPLE_GEN_2'],
+      perUnit: false,
+      filterContext: [
+        {
+          key: 'stat.max',
+          label: 'Max',
+          constraint: '≥ 500',
+          filter: { kind: 'range', min: 500, max: null },
+          chosenOn: {
+            variable: 'Energy (MWh)',
+            unit: 'MWh',
+            case: 'SAMPLE_CASE_A',
+            perUnit: true,
+            hours: {
+              years: [2035, 2036],
+              dates: [
+                [0, 30],
+                [182, 212],
+              ],
+              hoursOfDay: [7, 8, 24],
+              daysOfWeek: [0, 6],
+              seasons: ['Summer', 'Winter'],
+              tou: ['OnPeak'],
+            },
+          },
+        },
+        {
+          key: 'list.FuelType',
+          label: 'FuelType',
+          constraint: 'is Gas',
+          filter: { kind: 'values', values: ['Gas', ''] },
+        },
+        {
+          key: 'entity',
+          label: 'Name',
+          constraint: 'contains SAMPLE',
+          filter: { kind: 'text', text: 'SAMPLE' },
+        },
+      ],
+    },
+    color: '#7f8c8d',
+  };
+}
+const ONE_CASE = [{ id: 'case-x', name: 'SAMPLE_CASE_A' }];
+
+check('a narrowed pin, its filters, stamps and hours, round-trips byte for byte', () => {
+  const wire = JSON.stringify([narrowedPin()]);
+  const restored = restorePins(JSON.parse(wire), ONE_CASE);
+  assert.equal(JSON.stringify(savePins(restored, ['case-x'])), wire);
+  assert.match(restored[0].ref.id, /\| f=/);
+});
+
+const MALFORMED = [
+  ['an unknown filter kind', (entry) => (entry.filter = { kind: 'regex', text: 'x' })],
+  ['a text filter of a number', (entry) => (entry.filter = { kind: 'text', text: 5 })],
+  ['ticks that are a string', (entry) => (entry.filter = { kind: 'values', values: 'abc' })],
+  ['a bound that is an object', (entry) => (entry.filter = { kind: 'range', min: {}, max: null })],
+  ['a range missing a bound', (entry) => (entry.filter = { kind: 'range', min: 5 })],
+  ['a filter with a stray key', (entry) => (entry.filter = { ...entry.filter, also: 1 })],
+  ['a filter of null', (entry) => (entry.filter = null)],
+  ['a Case that is not a string', (entry) => (entry.chosenOn.case = 3)],
+  ['perUnit that is not true', (entry) => (entry.chosenOn.perUnit = 'yes')],
+  ['a variable that is not a string', (entry) => (entry.chosenOn.variable = null)],
+  ['hour 25', (entry) => (entry.chosenOn.hours.hoursOfDay = [25])],
+  ['a run that ends before it starts', (entry) => (entry.chosenOn.hours.dates = [[5, 2]])],
+  ['a day past the slot', (entry) => (entry.chosenOn.hours.dates = [[0, 366]])],
+  ['no seasons', (entry) => (entry.chosenOn.hours.seasons = [])],
+  ['an unknown season', (entry) => (entry.chosenOn.hours.seasons = ['Monsoon'])],
+  ['an unknown TOU', (entry) => (entry.chosenOn.hours.tou = ['Shoulder'])],
+  ['day of week 7', (entry) => (entry.chosenOn.hours.daysOfWeek = [7])],
+  ['a year that is not an integer', (entry) => (entry.chosenOn.hours.years = [2035.5])],
+  ['an unknown hours key', (entry) => (entry.chosenOn.hours.months = [6])],
+  ['hours that are a string', (entry) => (entry.chosenOn.hours = 'July')],
+];
+for (const [what, damage] of MALFORMED) {
+  check(`a saved filter with ${what} restores as filter: null, keyed on its members`, () => {
+    const pin = narrowedPin();
+    damage(pin.ref.filterContext[0]);
+    const [restored] = restorePins(JSON.parse(JSON.stringify([pin])), ONE_CASE);
+    assert.equal(restored.ref.filterContext[0].filter, null);
+    assert.deepEqual(restored.ref.filterContext.slice(1), pin.ref.filterContext.slice(1));
+    assert.match(restored.ref.id, /\| m=/, 'a broken filter never takes the live row id');
+  });
+}
+
+/** A host that answers every filter by keeping SAMPLE_GEN_1, so a pin that
+ * re-derived would say so; and a percent switch over the pin's own table,
+ * the Selected tab's path through `stamped()`. */
+const PIN_HOST = {
+  passing: () => new Set(['SAMPLE_GEN_1']),
+  liveMembers: () => ['SAMPLE_GEN_1', 'SAMPLE_GEN_2', 'SAMPLE_GEN_3'],
+  caseName: () => 'SAMPLE_CASE_A',
+  revision: () => '0',
+};
+const PERCENT_KINDS = {
+  generator: {
+    rows: [{ caseId: 'case-x', slotKey: 'generator Energy (MWh)', data: {} }],
+    subjectIn: () => ({ axisIndex: -1 }),
+    unitOf: () => 'MWh',
+    combines: () => true,
+  },
+};
+const CASE_NAMES = { nameOf: () => 'SAMPLE_CASE_A', labelOfName: (name) => name };
+const EVERY_HOUR = {
+  years: null,
+  dates: null,
+  hoursOfDay: null,
+  daysOfWeek: null,
+  seasons: null,
+  tou: null,
+};
+
+/** Every reader a restored pin meets on screen; none may throw. */
+function readOnScreen(ref) {
+  for (const entry of ref.filterContext ?? []) {
+    pinnedConstraint(entry, ref, CASE_NAMES);
+    pinnedConstraint(entry, ref, CASE_NAMES, EVERY_HOUR);
+  }
+  retargetPercent([{ ref, color: '#000' }], true, PERCENT_KINDS);
+  return pinMembers(ref, PIN_HOST);
+}
+
+for (const context of ['abc', 5, {}, ['x'], [null], [null, 7]]) {
+  check(
+    `a filter context of ${JSON.stringify(context)} restores, reads on screen, never widens`,
+    () => {
+      const pin = narrowedPin();
+      pin.ref.filterContext = context;
+      let restored;
+      assert.doesNotThrow(() => {
+        [restored] = restorePins(JSON.parse(JSON.stringify([pin])), ONE_CASE);
+      });
+      const ref = restored.ref;
+      if (Array.isArray(context)) {
+        assert.equal(ref.filterContext.length, context.length);
+        for (const entry of ref.filterContext) {
+          assert.equal(typeof entry, 'object');
+          assert.equal(entry.filter, null, 'an entry that is not an object cannot be tested');
+        }
+      } else {
+        assert.equal(ref.filterContext, undefined, 'a context that is not a list is dropped');
+      }
+      let drawn;
+      assert.doesNotThrow(() => (drawn = readOnScreen(ref)));
+      assert.ok(!drawn || !('live' in drawn), 'never the whole bucket');
+      if (drawn) assert.deepEqual(drawn.members, pin.ref.members, 'the stored members');
+      assert.match(ref.id, /\| m=/);
+    },
+  );
+}
+
+for (const members of [5, {}, 'SAMPLE_GEN_1', [{}]]) {
+  check(
+    `saved members of ${JSON.stringify(members)} restore as none, never the whole group`,
+    () => {
+      const pin = narrowedPin();
+      pin.ref.members = members;
+      let restored;
+      assert.doesNotThrow(() => {
+        [restored] = restorePins(JSON.parse(JSON.stringify([pin])), ONE_CASE);
+      });
+      assert.deepEqual(restored.ref.members, []);
+      assert.deepEqual(readOnScreen(restored.ref), {
+        members: [],
+        fallback:
+          "Max ≥ 500: this pin's saved filter could not be read: " +
+          'drawn with the members it was pinned with.',
+        entry: 0,
+      });
+      // A ref that skipped the restore is checked again where it is drawn.
+      const raw = {
+        ...pin.ref,
+        caseId: 'case-x',
+        filterContext: [{ ...pin.ref.filterContext[0], filter: null }],
+      };
+      assert.deepEqual(pinMembers(raw, PIN_HOST).members, []);
+    },
+  );
+}
+
+check('an older narrowed pin (members, text-only filters) restores as the live bucket', () => {
+  // As a build before saved filters wrote it.
+  const older = {
+    case: 0,
+    ref: {
+      kind: 'generator',
+      slotKey: 'generator Energy (MWh)',
+      entity: 'Unrecognised',
+      label: 'Unrecognised (1 unit)',
+      variable: 'Energy (MWh)',
+      unit: 'MWh',
+      axisIndex: -1,
+      groupBy: 'Fuel Type (Cleaned)',
+      groupValue: 'Unrecognised',
+      members: ['SAMPLE_GEN_1'],
+      perUnit: false,
+      filterContext: [{ key: 'stat.max', label: 'Max', constraint: '≥ 500' }],
+    },
+    color: '#7f8c8d',
+  };
+  const [restored] = restorePins(JSON.parse(JSON.stringify([older])), ONE_CASE);
+  assert.equal(restored.ref.label, 'Unrecognised');
+  assert.doesNotMatch(restored.ref.id, /[mf]=/);
+  const { members, filterContext, ...bucket } = restored.ref;
+  assert.equal(restored.ref.id, rowIdOf(bucket), 'the live bucket row’s id');
+  assert.deepEqual(restored.ref.members, ['SAMPLE_GEN_1'], 'its members stay as saved');
+  assert.deepEqual(filterContext, older.ref.filterContext);
 });
 
 // ---------------------------------------- Calculations against the bundle
@@ -2159,5 +2466,145 @@ check('per-cell ownership survives the bundle before another drop, for every kin
     );
   }
 });
+
+// ---------------------------------------- the factor on Generator and Bus groups
+
+const FACTOR_KINDS = {
+  generator: {
+    field: 'generatorGroups',
+    mod: await import('../src/tables/generator/groups.ts'),
+    adopt: 'adoptGeneratorGroups',
+    exportFn: 'exportGeneratorGroups',
+    clear: 'clearGeneratorGroups',
+    // The shape an older build wrote: members bare, no `reversed`.
+    old: {
+      mapping: { key: { by: 'name', nameColumn: 'Name' }, groupColumn: 'Grouping' },
+      members: [['SAMPLE_GG', ['SAMPLE_GEN_1', 'SAMPLE_GEN_2']]],
+      unresolved: [{ group: 'SAMPLE_GG', busId: '90009', unitId: '1', reason: 'SAMPLE_ no unit' }],
+    },
+    keys: ['SAMPLE_GEN_1', 'SAMPLE_GEN_2'],
+    notMember: 'SAMPLE_GEN_9',
+    wrongType: 7,
+  },
+  bus: {
+    field: 'busGroups',
+    mod: await import('../src/tables/bus/groups.ts'),
+    adopt: 'adoptBusGroups',
+    exportFn: 'exportBusGroups',
+    clear: 'clearBusGroups',
+    old: {
+      mapping: { key: { by: 'id', idColumn: 'BusID' }, groupColumn: 'Grouping' },
+      members: [['SAMPLE_BG', [90001, 90002]]],
+      unresolved: [{ group: 'SAMPLE_BG', name: 'SAMPLE_BUS_X', reason: 'SAMPLE_ no bus' }],
+    },
+    keys: [90001, 90002],
+    notMember: 90009,
+    wrongType: '90001',
+  },
+};
+
+function restoreFactorField(field, value) {
+  const { manifest } = buildManifest([], {});
+  const wire = JSON.parse(JSON.stringify(manifest));
+  wire[field] = JSON.parse(JSON.stringify(value));
+  return restoreBundle(wire, []);
+}
+
+for (const [kind, spec] of Object.entries(FACTOR_KINDS)) {
+  const { mod } = spec;
+  const group = spec.old.members[0][0];
+  const [first, second] = spec.keys;
+
+  check(
+    `${kind}: a bundle from before the factor restores every member +1 and saves as it was`,
+    () => {
+      mod[spec.clear]();
+      const bundle = restoreFactorField(spec.field, spec.old);
+      assert.deepEqual(bundle.warnings, []);
+      mod[spec.adopt](bundle[spec.field]);
+      assert.deepEqual(
+        [...mod.coefficientsOfGroup(group)],
+        [
+          [first, 1],
+          [second, 1],
+        ],
+      );
+      const again = mod[spec.exportFn]();
+      assert.deepEqual(again, spec.old);
+      assert.equal('reversed' in again, false, 'nothing subtracts, so no field is written');
+      assert.equal('directionColumn' in again.mapping, false);
+      assert.equal(JSON.stringify(again), JSON.stringify(spec.old), 'byte for byte');
+      mod[spec.clear]();
+    },
+  );
+
+  check(`${kind}: a subtracted member and a subtracted kept row round-trip`, () => {
+    mod[spec.clear]();
+    const saved = JSON.parse(JSON.stringify(spec.old));
+    saved.reversed = [[group, [second]]];
+    saved.unresolved[0].direction = 'reversed';
+    const bundle = restoreFactorField(spec.field, saved);
+    assert.deepEqual(bundle.warnings, []);
+    mod[spec.adopt](bundle[spec.field]);
+    assert.deepEqual(
+      [...mod.coefficientsOfGroup(group)],
+      [
+        [first, 1],
+        [second, -1],
+      ],
+    );
+    const again = mod[spec.exportFn]();
+    assert.deepEqual(again, saved);
+    assert.deepEqual(again.members, spec.old.members, '`members` keeps its shape');
+    mod[spec.clear]();
+  });
+
+  const refusals = [
+    [
+      'a reversed member the group lacks',
+      (saved) => (saved.reversed = [[group, [spec.notMember]]]),
+      /is not in group/,
+    ],
+    [
+      'a reversed group the map lacks',
+      (saved) => (saved.reversed = [['SAMPLE_NO_GROUP', [first]]]),
+      /is not in group/,
+    ],
+    [
+      'a key of the wrong type',
+      (saved) => (saved.reversed = [[group, [spec.wrongType]]]),
+      /saved reversed member/,
+    ],
+    [
+      'a reversed field that is not a list',
+      (saved) => (saved.reversed = {}),
+      /reversed member list/,
+    ],
+    [
+      'a group listed twice in reversed',
+      (saved) =>
+        (saved.reversed = [
+          [group, [spec.keys[0]]],
+          [group, [spec.keys[1]]],
+        ]),
+      /listed twice/,
+    ],
+    [
+      'a kept row direction of "forward"',
+      (saved) => (saved.unresolved[0].direction = 'forward'),
+      /direction other than/,
+    ],
+  ];
+  for (const [what, damage, message] of refusals) {
+    check(`${kind}: ${what} refuses the field with a warning, and the rest restores`, () => {
+      const saved = JSON.parse(JSON.stringify(spec.old));
+      damage(saved);
+      const bundle = restoreFactorField(spec.field, saved);
+      assert.equal(bundle[spec.field], null);
+      assert.equal(bundle.warnings.length, 1);
+      assert.match(bundle.warnings[0], message);
+    });
+  }
+}
 
 console.log(`\n${passed} checks passed.`);

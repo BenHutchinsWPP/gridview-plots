@@ -1380,6 +1380,7 @@ function busDrawn(kv) {
     busNames: () => new Map([[90001, 'SAMPLE_BUS_A']]),
     busKv: () => kv,
     interfaceRange: () => ({}),
+    narrowedMembers: () => undefined,
     lines: createSeriesPool(),
   };
   const ref = {
@@ -1442,6 +1443,7 @@ function calcDrawn() {
     busNames: () => new Map(),
     busKv: () => null,
     interfaceRange: () => ({}),
+    narrowedMembers: () => undefined,
     calculation: (id) => (id === 'calc-1' ? { calc, result } : undefined),
     lines: createSeriesPool(),
   };

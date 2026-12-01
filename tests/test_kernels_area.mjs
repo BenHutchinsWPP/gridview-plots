@@ -609,6 +609,71 @@ function maskOf(hours) {
 }
 
 {
+  // A group's factor: SAMPLE_AREA_1 (+1) and SAMPLE_AREA_2 (-1).
+  const pair = ['SAMPLE_AREA_1', 'SAMPLE_AREA_2'];
+  const load = 'Load (MWh)';
+  const lmp = 'Avg LMP Weighted by Load ($/MWh)';
+  const mean = 'Simple Average LMP($/MWh)';
+  const metrics = [load, lmp, mean];
+  const cube = new Float32Array(2 * metrics.length * HOURS);
+  const value = (area, metric) =>
+    [
+      [1000, 100],
+      [100, 50],
+      [30, 10],
+    ][metric][area];
+  for (let area = 0; area < 2; area++) {
+    for (let metric = 0; metric < metrics.length; metric++) {
+      const start = (area * metrics.length + metric) * HOURS;
+      cube.fill(value(area, metric), start, start + HOURS);
+    }
+  }
+  const data = {
+    cube,
+    areas: pair,
+    metrics,
+    presence: new Uint8Array(6).fill(1),
+    tou: new Uint8Array(HOURS),
+    sourceColumns: metrics,
+    firstYear: 2035,
+    numYears: 1,
+  };
+  const minus = new Map([
+    [pair[0], 1],
+    [pair[1], -1],
+  ]);
+  const alone = new Map([[pair[1], -1]]);
+  const plus = new Map(pair.map((name) => [name, 1]));
+  const build = (metric, list, signs) =>
+    buildSeries(data, metric, list, createScratch(HOURS), createScratch(HOURS), 'Case', signs);
+
+  assert.equal(build(load, pair, minus).values[0], 900, 'a sum subtracts the -1 area');
+  assert.equal(build(load, pair).values[0], 1100, 'no signs: every area adds');
+  assert.equal(build(load, [pair[1]], alone).values[0], -100, 'a lone -1 area negates its plane');
+  assert.equal(build(load, [pair[1]]).values[0], 100, 'and without signs copies it');
+
+  const sentence = (metric) =>
+    `"${metric}" is a mean, and this group subtracts an area: a mean weighted by a negative Load (MWh) is not a $/MWh.`;
+  assert.equal(
+    build(lmp, [pair[1]], alone).refusal,
+    sentence(lmp),
+    'the one-area shortcut does not skip the refusal',
+  );
+  assert.equal(build(lmp, pair, minus).values, null);
+  assert.equal(build(lmp, pair, minus).refusal, sentence(lmp));
+  assert.equal(build(mean, pair, minus).values, null, 'a plain mean refuses too');
+  assert.equal(
+    build(mean, pair, minus).refusal,
+    '"Simple Average LMP($/MWh)" is a mean, and this group subtracts an area: a mean of a difference is not a $/MWh.',
+    'a plain mean names no weight',
+  );
+  assert.match(build(mean, pair, minus).refusal, /^"Simple Average LMP\(\$\/MWh\)" is a mean/);
+  assert.notEqual(build(lmp, pair, plus).values, null, 'a weighted group of +1 draws');
+  assert.equal(build(lmp, pair, plus).values[0], build(lmp, pair).values[0]);
+  ok('a group sum applies each area factor, and a mean that subtracts is refused first');
+}
+
+{
   const { groupsRefusal, withheldFromGroups } = await import('../src/tables/area/rules.ts');
   const weighted = 'Avg LMP Weighted by Gen ($/MWh)';
   assert.equal(groupsRefusal(weighted), withheldFromGroups(weighted));

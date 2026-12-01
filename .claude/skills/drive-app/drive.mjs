@@ -151,6 +151,94 @@ export async function editGroup(
   await modal.waitFor({ state: 'detached' });
   await idle(page);
 }
+/**
+ * Click the Added/Subtracted (or forward/reversed) mark of the member named
+ * `name` in the open membership editor, and return the mark's new text.
+ */
+export async function markMember(modal, name) {
+  const mark = modal
+    .locator('.groups-list')
+    .nth(1)
+    .locator('.groups-item', { has: modal.page().locator('span', { hasText: name }) })
+    .first()
+    .locator('.groups-mark');
+  await mark.click();
+  return (await mark.textContent()).trim();
+}
+/** Every member mark in the open editor's selected group: name to mark text. */
+export async function memberMarks(modal) {
+  return modal
+    .locator('.groups-list')
+    .nth(1)
+    .locator('.groups-item')
+    .evaluateAll((items) =>
+      Object.fromEntries(
+        items.map((i) => [
+          i.getAttribute('data-name') ?? i.querySelector('span')?.textContent ?? '',
+          i.querySelector('.groups-mark')?.textContent?.trim() ?? '',
+        ]),
+      ),
+    );
+}
+/**
+ * The open tab's table as text, one object per row keyed by header name
+ * (the first line of each header), for a kind tab whose columns differ from
+ * the Selected tab's.
+ */
+export async function tabRows(page, name) {
+  await tab(page, name);
+  await page.waitForFunction(() => !document.querySelector('#browse-drawer [data-loading]'));
+  return page.evaluate(() => {
+    const heads = [...document.querySelectorAll('#browse-drawer .tabulator-col')].map((th) =>
+      th.innerText
+        .trim()
+        .split('\n')[0]
+        .replace(/[▾▲▼\s]+$/, '')
+        .trim(),
+    );
+    return [...document.querySelectorAll('#browse-drawer .browse-row')].map((tr) => {
+      const cells = [...tr.querySelectorAll('.tabulator-cell')].map((td) => td.innerText.trim());
+      const o = {};
+      heads.forEach((h, i) => {
+        if (h) o[h] = cells[i];
+      });
+      return o;
+    });
+  });
+}
+/** The Variable dropdown's option texts on the open tab. */
+export const variables = (page) => page.locator('#browse-variable option').allInnerTexts();
+/** The notes line's text, or '' when it is hidden. */
+export async function notes(page) {
+  const el = page.locator('#browse-notes');
+  return (await el.isVisible()) ? (await el.innerText()).trim() : '';
+}
+/**
+ * Drop one membership file and answer the kind pane: `entity` picks the
+ * kind's radio when given, `direction` a column name for the direction row,
+ * `noDirection` the row's "no direction column" answer (neither leaves the pane on its own choice). Waits for the load to end.
+ */
+export async function dropMembership(page, path, { entity, direction, noDirection } = {}) {
+  await idle(page);
+  await page.setInputFiles('#file-input', [path]);
+  const modal = page.locator('.modal-backdrop');
+  const load = modal.getByRole('button', { name: 'Load', exact: true });
+  await load.waitFor({ timeout: 60000 });
+  const radio = modal.locator(`input[name=mapping-entity][value=${entity}]`);
+  if (entity && (await radio.isVisible())) await radio.check();
+  if (noDirection) await modal.locator('input[name=mapping-direction][value=none]').check();
+  if (direction) {
+    await modal.locator('input[name=mapping-direction][value=column]').check();
+    const select = modal
+      .locator('.mapping-row')
+      .filter({ hasText: 'Direction column' })
+      .locator('select:visible');
+    await select.selectOption(direction);
+  }
+  await load.click();
+  await modal.waitFor({ state: 'detached' });
+  await idle(page);
+}
 export async function makeGroup(page, name, reversedIndex) {
   const add = ['SAMPLE_P01', 'SAMPLE_P02', 'SAMPLE_P03'];
   await editGroup(page, 'Interface Groups', { group: name, create: true, add }, (modal) =>

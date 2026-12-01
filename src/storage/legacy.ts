@@ -18,6 +18,7 @@ import {
   BUNDLE_VERSION,
   BYTES_TAG,
   PRE_SLOT_VERSION,
+  SUBTRACTING_VERSION,
   type ManifestCaseV3,
   type ManifestTableV3,
   type ManifestV3,
@@ -185,10 +186,12 @@ export function migrateManifest(
 ): { manifest: ManifestV3; cubes: readonly ArrayBuffer[]; warnings: string[] } {
   const version = manifestVersion(raw);
 
-  if (version === BUNDLE_VERSION) return { manifest: raw as ManifestV3, cubes, warnings: [] };
-  if (version > BUNDLE_VERSION) {
+  if (version === BUNDLE_VERSION || version === SUBTRACTING_VERSION) {
+    return { manifest: raw as ManifestV3, cubes, warnings: [] };
+  }
+  if (version > SUBTRACTING_VERSION) {
     throw new Error(
-      `Saved bundle is version ${version}; this build reads version ${BUNDLE_VERSION}. ` +
+      `Saved bundle is version ${version}; this build reads up to version ${SUBTRACTING_VERSION}. ` +
         `Upgrade the app to open it.`,
     );
   }
@@ -215,6 +218,6 @@ export function migrateManifest(
     };
   }
   throw new Error(
-    `Saved bundle is version ${version}; this build reads versions 1, 2, ${PRE_SLOT_VERSION} and ${BUNDLE_VERSION}.`,
+    `Saved bundle is version ${version}; this build reads versions 1, 2, ${PRE_SLOT_VERSION}, ${BUNDLE_VERSION} and ${SUBTRACTING_VERSION}.`,
   );
 }
