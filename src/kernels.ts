@@ -140,7 +140,10 @@ export interface Quantiles {
   degenerate: boolean;
 }
 
-function percentile(sorted: Float32Array, q: number): number {
+/** The `q` quantile (0-1) of ascending values, interpolated between the two
+ * nearest: what the stats columns show, and so what a duration curve's
+ * percentile dots must show too. */
+export function percentile(sorted: ArrayLike<number>, q: number): number {
   const n = sorted.length;
   if (n === 0) return NaN;
   const position = q * (n - 1);

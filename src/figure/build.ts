@@ -24,7 +24,7 @@ import { BOX_FILL_ALPHA, layoutLegend, wrapText } from './legend';
 import { figureFileStem, suggestCaption } from './naming';
 import { PT_PER_IN, line, svgDocument, text, tint, type StrokeStyle } from './svg';
 import { boxPane } from './box';
-import { DURATION_PANE } from './duration';
+import { durationPane } from './duration';
 import { stackedPane } from './stacked';
 import { timePane } from './time';
 import { heatmapPane } from './heatmap';
@@ -132,6 +132,9 @@ export interface FigureCapture {
   readonly limits?: readonly FigureLimit[];
   /** The box pane's boxes; required for a box figure. */
   readonly boxes?: FigureBoxes;
+  /** A duration pane's percentile dots (`DURATION_MARKS`), when its box is
+   * ticked; `values` writes each dot's value beside it. */
+  readonly percentiles?: { readonly values: boolean };
   /** The X-Y pane's state; required for an X-Y figure, whose first two
    * lines are the pair in the pane's order, X then Y, each its kept year
    * slots end to end so position k pairs with position k. `years` is each
@@ -301,7 +304,7 @@ const PANES: Record<
   (capture: FigureCapture, drawnIndex: (captured: number) => number) => PaneRenderer
 > = {
   time: (capture) => timePane(capture),
-  duration: () => DURATION_PANE,
+  duration: (capture) => durationPane(capture.percentiles),
   stacked: (capture) => stackedPane(capture),
   box: (capture, drawnIndex) => boxPane(capture.boxes, drawnIndex),
   xy: (capture, drawnIndex) => xyPane(capture, drawnIndex),

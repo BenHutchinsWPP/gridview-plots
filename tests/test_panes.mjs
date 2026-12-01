@@ -231,6 +231,8 @@ check('(e) the header shows exactly the controls the type names', () => {
     elements.overlayYears.parentElement,
     elements.boxDim.parentElement,
     elements.boxValues.parentElement,
+    elements.durationMarks.parentElement,
+    elements.durationValues.parentElement,
     elements.intervalBy.parentElement,
     elements.intervalColour.parentElement,
     elements.intervalMean.parentElement,
@@ -567,9 +569,11 @@ check('(i) a one-year and a three-year duration curve each spread their own hour
     assert.equal(column.length, axis.length);
     assert.equal(column[0], 0, `${line.name} starts at its lowest hour`);
     assert.equal(column[column.length - 1], line.n - 1, `${line.name} ends at its highest`);
+    // Interpolated between ranks, as the stats columns' percentiles are, so
+    // the P50 dot and the hover there read the drawer's median.
     const at = 500;
-    const rank = Math.round((at / (axis.length - 1)) * (line.n - 1));
-    assert.equal(column[at], rank, `${line.name} at ${axis[at].toFixed(1)}% is its own rank`);
+    const rank = (at / (axis.length - 1)) * (line.n - 1);
+    assert.equal(column[at], rank, `${line.name} at ${axis[at].toFixed(1)}% is its median`);
   });
   assert.ok(columns[1][500] > 2 * columns[0][500], 'the three-year line is not cut to one slot');
 });

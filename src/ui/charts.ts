@@ -265,6 +265,18 @@ const BOX_DIM_SELECT_HOOKS = [
   '[data-el="box-dim-select-3"]',
   '[data-el="box-dim-select-4"]',
 ];
+const DURATION_MARKS_CHECK_HOOKS = [
+  '[data-el="duration-marks-check-1"]',
+  '[data-el="duration-marks-check-2"]',
+  '[data-el="duration-marks-check-3"]',
+  '[data-el="duration-marks-check-4"]',
+];
+const DURATION_VALUES_CHECK_HOOKS = [
+  '[data-el="duration-values-check-1"]',
+  '[data-el="duration-values-check-2"]',
+  '[data-el="duration-values-check-3"]',
+  '[data-el="duration-values-check-4"]',
+];
 const BOX_VALUES_CHECK_HOOKS = [
   '[data-el="box-values-check-1"]',
   '[data-el="box-values-check-2"]',
@@ -367,6 +379,8 @@ export function createCharts(
     overlayYears: within<HTMLInputElement>(root, OVERLAY_YEARS_CHECK_HOOKS[i]),
     boxDim: within<HTMLSelectElement>(root, BOX_DIM_SELECT_HOOKS[i]),
     boxValues: within<HTMLInputElement>(root, BOX_VALUES_CHECK_HOOKS[i]),
+    durationMarks: within<HTMLInputElement>(root, DURATION_MARKS_CHECK_HOOKS[i]),
+    durationValues: within<HTMLInputElement>(root, DURATION_VALUES_CHECK_HOOKS[i]),
     xySwap: within<HTMLButtonElement>(root, XY_SWAP_HOOKS[i]),
     xyFit: within<HTMLInputElement>(root, XY_FIT_HOOKS[i]),
     xyColour: within<HTMLSelectElement>(root, XY_COLOUR_HOOKS[i]),

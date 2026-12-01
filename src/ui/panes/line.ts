@@ -20,7 +20,7 @@ import uPlot from 'uplot';
 import { STAND_IN_YEAR, YEAR_SLOT_HOURS, yearHours } from '../../model/calendar';
 import { checkStackOverlap, stackOrder } from '../../series/model';
 import { shade, withAlpha } from '../palette';
-import { axisHour, hourLabel, timeAxis } from '../chart-format';
+import { axisHour, formatNumber, hourLabel, timeAxis } from '../chart-format';
 import { addStackedTooltip, addTooltip, type TipName } from '../chart-tooltip';
 import { addAxisReadout } from '../chart-axis';
 import { wideHeaderLine, wideRow, yearColumnName } from '../hourly-csv';
@@ -28,6 +28,8 @@ import { saveBlob } from '../download';
 import { createYearOverview } from '../year-overview';
 import { yearsLabel } from '../status-sentence';
 import type { CaseSeries, ChartsInput, DrawnLimit } from '../charts';
+import { DURATION_MARKS, durationTicks } from '../../figure/duration';
+import { percentile } from '../../kernels';
 import { rangeHours, rangeOfHours, setLabel, type DateSet } from '../../model/date-range';
 import {
   figureShot,
@@ -42,8 +44,26 @@ import {
 } from './adapter';
 
 /** Points on the duration curve's x axis (% of interval, so cases with
- * different kept-hour counts overlay); >2 per pixel at any pane width. */
-const DURATION_POINTS = 1000;
+ * different kept-hour counts overlay); >2 per pixel at any pane width. One
+ * per tenth of a percent, so every marked percent is a point the hover can
+ * land on. */
+const DURATION_POINTS = 1001;
+
+/** How close, as a share of the plot's width, the hover line comes to a
+ * marked percent before it snaps there. */
+const SNAP_SHARE = 0.02;
+
+/** Ordinary percent ticks, for a zoom too deep to hold two marked ones:
+ * the steps the figure's duration axis takes, a tick per 60px at most. */
+function percentSplits(width: number, min: number, max: number): number[] {
+  const span = max - min;
+  if (!(span > 0)) return [min];
+  const most = Math.max(2, Math.floor(width / 60));
+  const step = [1, 2, 5, 10, 20, 25, 50, 100].find((s) => span / s <= most) ?? 100;
+  const out: number[] = [];
+  for (let at = Math.ceil(min / step) * step; at <= max + 1e-9; at += step) out.push(at);
+  return out;
+}
 
 /** The preview's dash: deliberate at pane width, short enough to show shape. */
 const PREVIEW_DASH = [5, 4];
@@ -994,6 +1014,84 @@ export function createTimeAdapter(host: PaneHost): PaneAdapter {
 export function createDurationAdapter(host: PaneHost): PaneAdapter {
   const state = held();
   let frame: PaneFrame | null = null;
+  const { durationMarks: marks, durationValues: values } = host.controls;
+  /** The lines the plot now holds, for its draw hook, built once per plot. */
+  let drawn: readonly CaseSeries[] = [];
+
+  // The dots change the ticks and the hover, so they rebuild the plot; their
+  // values only redraw it.
+  marks.addEventListener('change', () => {
+    values.disabled = !marks.checked;
+    if (!frame) return;
+    // The rebuild keeps the zoom.
+    const window = xWindow(state.plot);
+    paint(frame);
+    if (window) state.plot?.setScale('x', { min: window[0], max: window[1] });
+  });
+  values.addEventListener('change', () => state.plot?.redraw(false));
+  values.disabled = !marks.checked;
+
+  /** A dot per marked percent on each pinned curve, and its value when
+   * ticked; a dashed line (the preview) has none, as the figure does not. */
+  function drawMarks(self: uPlot): void {
+    if (!marks.checked) return;
+    const { ctx } = self;
+    const ratio = uPlot.pxRatio;
+    const { left, top, width, height } = self.bbox;
+    const labels: [string, number, number][] = [];
+    ctx.save();
+    for (let i = 1; i < self.series.length; i++) {
+      const line = drawn[i - 1];
+      const scale = self.series[i].scale;
+      if (!line || line.dashed || !self.series[i].show || scale === undefined) continue;
+      for (const percent of DURATION_MARKS) {
+        const value = self.data[i][Math.round((percent / 100) * (DURATION_POINTS - 1))];
+        if (value == null) continue;
+        const x = self.valToPos(percent, 'x', true);
+        const y = self.valToPos(value, scale, true);
+        if (x < left || x > left + width || y < top || y > top + height) continue;
+        ctx.beginPath();
+        ctx.arc(x, y, 4.2 * ratio, 0, 2 * Math.PI);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x, y, 3 * ratio, 0, 2 * Math.PI);
+        ctx.fillStyle = line.color;
+        ctx.fill();
+        if (values.checked) labels.push([formatNumber(value), x - 5 * ratio, y - 4 * ratio]);
+      }
+    }
+    // Over every dot, haloed, so no curve hides a number.
+    ctx.font = `${Math.round(11 * ratio)}px system-ui, sans-serif`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.lineWidth = 3 * ratio;
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = '#333333';
+    for (const [label, x, y] of labels) {
+      ctx.strokeText(label, x, y);
+      ctx.fillText(label, x, y);
+    }
+    ctx.restore();
+  }
+
+  /** The hover line, moved onto a marked percent it comes near. */
+  const snap = (self: uPlot, mouseLeft: number, mouseTop: number): [number, number] => {
+    if (!marks.checked || mouseLeft < 0) return [mouseLeft, mouseTop];
+    const reach = self.over.clientWidth * SNAP_SHARE;
+    let best = mouseLeft;
+    let gap = reach;
+    for (const percent of DURATION_MARKS) {
+      const at = self.valToPos(percent, 'x');
+      // A mark a zoom left off the plot is no place to snap to.
+      if (at < 0 || at > self.over.clientWidth) continue;
+      if (Math.abs(at - mouseLeft) <= gap) {
+        gap = Math.abs(at - mouseLeft);
+        best = at;
+      }
+    }
+    return [best, mouseTop];
+  };
 
   function paint({ input, drawable, zeroText }: PaneFrame): void {
     const tooManyUnits = scalesOf(drawable).length > 2;
@@ -1013,26 +1111,38 @@ export function createDurationAdapter(host: PaneHost): PaneAdapter {
       PERCENT_AXIS,
       ...drawable.map((s) => {
         const column: (number | null)[] = new Array(DURATION_POINTS);
+        const sorted = s.sorted.subarray(0, s.n);
         for (let idx = 0; idx < DURATION_POINTS; idx++) {
           if (s.n === 0) {
             column[idx] = null;
             continue;
           }
-          const at = Math.round((idx / (DURATION_POINTS - 1)) * (s.n - 1));
-          column[idx] = s.sorted[at];
+          // Interpolated as the stats columns are, so the hover at P25 and
+          // the P25 dot both read the drawer's p25.
+          column[idx] = percentile(sorted, PERCENT_AXIS[idx] / 100);
         }
         return column;
       }),
     ];
+    drawn = drawable;
 
-    const wanted = `duration|${drawable.map((s) => `${s.name}|${s.color}|${s.unit}|${s.dashed ? 'd' : ''}`).join(',')}`;
+    const wanted = `duration|${marks.checked ? 'marks' : ''}|${drawable.map((s) => `${s.name}|${s.color}|${s.unit}|${s.dashed ? 'd' : ''}`).join(',')}`;
     let plot = state.plot;
     if (!plot || plot.series.length - 1 !== drawable.length || state.signature !== wanted) {
       state.signature = wanted;
       plot?.destroy();
-      const options = baseOptions(host, '% of interval', scalesOf(drawable), (_self, splits) =>
-        splits.map((value) => `${Math.round(value)}%`),
+      const options = baseOptions(
+        host,
+        '% of interval',
+        scalesOf(drawable),
+        (_self, splits) => splits.map((value) => `${Math.round(value)}%`),
+        marks.checked
+          ? (self, _axis, min, max) =>
+              durationTicks([min, max]) ?? percentSplits(self.bbox.width / uPlot.pxRatio, min, max)
+          : undefined,
       );
+      options.cursor = { ...options.cursor, move: snap };
+      options.hooks = { ...options.hooks, draw: [drawMarks] };
       options.series = [
         { label: '%' },
         ...drawable.map((s) => ({
@@ -1046,7 +1156,10 @@ export function createDurationAdapter(host: PaneHost): PaneAdapter {
       ];
       addTooltip(
         options,
-        (value) => `${value.toFixed(1)}% of interval`,
+        (value) =>
+          marks.checked && DURATION_MARKS.includes(Math.round(value * 10) / 10)
+            ? `P${Math.round(value)} · ${value.toFixed(1)}% of interval`
+            : `${value.toFixed(1)}% of interval`,
         drawable.map((s) => s.color),
       );
       addAxisReadout(
@@ -1063,7 +1176,7 @@ export function createDurationAdapter(host: PaneHost): PaneAdapter {
 
   return {
     surface: 'uplot',
-    controls: () => ['zoom'],
+    controls: () => ['zoom', 'percentiles'],
     draw(next) {
       frame = next;
       paint(next);
@@ -1087,6 +1200,7 @@ export function createDurationAdapter(host: PaneHost): PaneAdapter {
           pane: 'duration',
           ordered: pinnedOf(frame.input.series),
           xWindow: window,
+          ...(marks.checked ? { percentiles: { values: values.checked } } : {}),
         });
       },
     },

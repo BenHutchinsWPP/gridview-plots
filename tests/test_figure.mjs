@@ -749,6 +749,60 @@ ok('a duration figure keeps the pane’s % of interval axis and its zoom window'
   assert.deepEqual(footnotes(filtered), ['Hours shown: Every other hour (4,380 of 8,760 hours)']);
 });
 
+ok(
+  'a duration figure draws the pane’s P5–P95 dots, ticks on them, and values when ticked',
+  async () => {
+    const { DURATION_MARKS } = await import('../src/figure/duration.ts');
+    const { percentile } = await import('../src/kernels.ts');
+    const { formatNumber } = await import('../src/ui/chart-format.ts');
+    const values = Float32Array.from({ length: 8760 }, (_, h) => h);
+    const dots = (svg) => (svg.match(/<circle /g) ?? []).length;
+    const plain = build([line({ values })], { pane: 'duration', xWindow: [0, 100] });
+    assert.equal(dots(plain.svg), 0, 'no dots unless the pane drew them');
+    const marked = build([line({ values })], {
+      pane: 'duration',
+      xWindow: [0, 100],
+      percentiles: { values: false },
+    });
+    assert.equal(dots(marked.svg), 2 * DURATION_MARKS.length, 'a white ring under each dot');
+    assert.deepEqual(tickLabels(marked), ['5%', '25%', '50%', '75%', '95%']);
+    assert.deepEqual(footnotes(marked), [
+      'Dots mark the 5th, 25th, 50th, 75th and 95th percentiles of each curve.',
+    ]);
+    const p50 = formatNumber(percentile(values, 0.5));
+    assert.ok(!svgTexts(marked.svg).includes(p50), 'values only when ticked');
+    const valued = build([line({ values })], {
+      pane: 'duration',
+      xWindow: [0, 100],
+      percentiles: { values: true },
+    });
+    assert.ok(svgTexts(valued.svg).includes(p50), svgTexts(valued.svg).join(' | '));
+    // The value the drawer's stats interpolate, never the nearest hour's: a
+    // curve of two hours, 0 and 100, has P5 … P95 at 5 … 95, where the
+    // nearest hour would read 0 or 100.
+    const two = new Float32Array(8760).fill(NaN);
+    two[0] = 0;
+    two[1] = 100;
+    const pair = build([line({ values: two })], {
+      pane: 'duration',
+      xWindow: [0, 100],
+      percentiles: { values: true },
+    });
+    for (const percent of DURATION_MARKS) {
+      assert.equal(percentile([0, 100], percent / 100), percent);
+      assert.ok(svgTexts(pair.svg).includes(formatNumber(percent)), `P${percent} reads ${percent}`);
+    }
+    // Zoomed to 30–60%: only P50 is in the window, so the ordinary ticks.
+    const zoomed = build([line({ values })], {
+      pane: 'duration',
+      xWindow: [30, 60],
+      percentiles: { values: false },
+    });
+    assert.equal(dots(zoomed.svg), 2, 'only the dot inside the window');
+    assert.ok(!tickLabels(zoomed).includes('5%'));
+  },
+);
+
 ok('a duration figure of a three-year Case ranks every year and names them', () => {
   // Year y holds 1000 y + hour of day; 2035 and 2037 have no Feb 29.
   const values = Float32Array.from(

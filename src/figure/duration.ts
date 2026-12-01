@@ -7,8 +7,16 @@
 //
 // The sort is monotonic, so thinning a curve keeps its shape exactly: each
 // output column's lowest and highest point are its first and last.
+//
+// The percentile dots (`DURATION_MARKS`) are the pane's and the figure's
+// alike: a dot's value is `percentile`, the interpolation the stats columns
+// use, so a P25 dot reads what the drawer's p25 cell does; with the dots on,
+// the x ticks are those percents (`durationTicks`).
 
-import { circle, polyline } from './svg';
+import { percentile } from '../kernels';
+
+import { formatNumber } from '../ui/chart-format';
+import { circle, polyline, text } from './svg';
 import { thinLine } from './thin';
 import { COLUMNS_PER_PT } from './time';
 import type { PaneRenderer } from './build';
@@ -18,6 +26,22 @@ const DURATION_X_TITLE = '% of interval';
 
 /** Room a tick label takes, in points: a label per this much width at most. */
 const TICK_ROOM_PT = 40;
+
+/** The percents a duration curve marks: the levels an analyst quotes. */
+export const DURATION_MARKS: readonly number[] = [5, 25, 50, 75, 95];
+
+/** The x ticks with the dots on: the marked percents inside the window,
+ * without the ends, whose labels would run into 5% and 95%; null when fewer
+ * than two fall in it, so a deep zoom keeps the ordinary ticks. */
+export function durationTicks(window: readonly [number, number]): number[] | null {
+  const ticks = DURATION_MARKS.filter((at) => at >= window[0] - 1e-9 && at <= window[1] + 1e-9);
+  return ticks.length >= 2 ? ticks : null;
+}
+
+const MARK_R = 1.8;
+const MARK_RING = 0.7;
+const LABEL_PT = 6.5;
+const LABEL_INK = '#333333';
 
 const sortedCache = new WeakMap<object, Float64Array>();
 
@@ -52,62 +76,103 @@ function positions(
   return { x0, x1, from, to };
 }
 
-export const DURATION_PANE: PaneRenderer = {
-  lead: (what) => `Duration curve of ${what}`,
-  xTitle: DURATION_X_TITLE,
+/** The duration renderer; `percentiles` is the pane's dots, when ticked. */
+export function durationPane(percentiles?: { readonly values: boolean }): PaneRenderer {
+  return {
+    lead: (what) => `Duration curve of ${what}`,
+    xTitle: DURATION_X_TITLE,
+    ...(percentiles !== undefined
+      ? {
+          notes: () => [
+            `Dots mark the ${DURATION_MARKS.slice(0, -1).join('th, ')}th and ${DURATION_MARKS[DURATION_MARKS.length - 1]}th percentiles of each curve.`,
+          ],
+        }
+      : {}),
 
-  extent(values, window) {
-    const sorted = sortedOf(values);
-    if (sorted.length === 0) return [Infinity, -Infinity];
-    const { from, to } = positions(sorted, window);
-    return [sorted[from], sorted[to]];
-  },
+    extent(values, window) {
+      const sorted = sortedOf(values);
+      if (sorted.length === 0) return [Infinity, -Infinity];
+      const { from, to } = positions(sorted, window);
+      return [sorted[from], sorted[to]];
+    },
 
-  // A duration curve reorders hours, so a zoom narrows the ranks shown, not
-  // which hours are in them: every kept hour is part of the curve, over
-  // every year the longest line spans.
-  hoursShown(lines) {
-    const length = Math.max(0, ...lines.map((values) => values.length));
-    let count = 0;
-    for (let hour = 0; hour < length; hour++) {
-      if (lines.some((values) => hour < values.length && !Number.isNaN(values[hour]))) count++;
-    }
-    return count;
-  },
+    // A duration curve reorders hours, so a zoom narrows the ranks shown, not
+    // which hours are in them: every kept hour is part of the curve, over
+    // every year the longest line spans.
+    hoursShown(lines) {
+      const length = Math.max(0, ...lines.map((values) => values.length));
+      let count = 0;
+      for (let hour = 0; hour < length; hour++) {
+        if (lines.some((values) => hour < values.length && !Number.isNaN(values[hour]))) count++;
+      }
+      return count;
+    },
 
-  xTicks(window, plotWidth) {
-    const [p0, p1] = window;
-    const span = p1 - p0;
-    if (!(span > 0)) return [];
-    const most = Math.max(2, Math.floor(plotWidth / TICK_ROOM_PT));
-    const step = [1, 2, 5, 10, 20, 25, 50, 100].find((s) => span / s <= most) ?? 100;
-    const ticks: { at: number; label: string }[] = [];
-    for (let at = Math.ceil(p0 / step) * step; at <= p1 + 1e-9; at += step) {
-      ticks.push({ at: (at - p0) / span, label: `${Math.round(at)}%` });
-    }
-    return ticks;
-  },
+    xTicks(window, plotWidth) {
+      const [p0, p1] = window;
+      const span = p1 - p0;
+      if (!(span > 0)) return [];
+      const marked = percentiles !== undefined ? durationTicks(window) : null;
+      if (marked !== null) {
+        return marked.map((at) => ({ at: (at - p0) / span, label: `${at}%` }));
+      }
+      const most = Math.max(2, Math.floor(plotWidth / TICK_ROOM_PT));
+      const step = [1, 2, 5, 10, 20, 25, 50, 100].find((s) => span / s <= most) ?? 100;
+      const ticks: { at: number; label: string }[] = [];
+      for (let at = Math.ceil(p0 / step) * step; at <= p1 + 1e-9; at += step) {
+        ticks.push({ at: (at - p0) / span, label: `${Math.round(at)}%` });
+      }
+      return ticks;
+    },
 
-  marks(lines, window, frame) {
-    const [p0, p1] = window;
-    const columns = Math.max(1, Math.round(frame.width * COLUMNS_PER_PT));
-    const out: string[] = [];
-    for (const entry of lines) {
-      const sorted = sortedOf(entry.values);
-      if (sorted.length === 0) continue;
-      const last = sorted.length - 1;
-      const { x0, x1, from, to } = positions(sorted, window);
-      const xOf = (index: number) =>
-        frame.left + (((index / last) * 100 - p0) / (p1 - p0)) * frame.width;
-      for (const run of thinLine(sorted, from, to, x0, x1, columns)) {
-        const points = run.map(([index, value]) => [xOf(index), entry.y(value)] as const);
-        if (points.length === 1) {
-          out.push(circle(points[0][0], points[0][1], entry.stroke.width, entry.stroke.color));
-        } else {
-          out.push(polyline(points, entry.stroke));
+    marks(lines, window, frame) {
+      const [p0, p1] = window;
+      const columns = Math.max(1, Math.round(frame.width * COLUMNS_PER_PT));
+      const out: string[] = [];
+      for (const entry of lines) {
+        const sorted = sortedOf(entry.values);
+        if (sorted.length === 0) continue;
+        const last = sorted.length - 1;
+        const { x0, x1, from, to } = positions(sorted, window);
+        const xOf = (index: number) =>
+          frame.left + (((index / last) * 100 - p0) / (p1 - p0)) * frame.width;
+        for (const run of thinLine(sorted, from, to, x0, x1, columns)) {
+          const points = run.map(([index, value]) => [xOf(index), entry.y(value)] as const);
+          if (points.length === 1) {
+            out.push(circle(points[0][0], points[0][1], entry.stroke.width, entry.stroke.color));
+          } else {
+            out.push(polyline(points, entry.stroke));
+          }
         }
       }
-    }
-    return out;
-  },
-};
+      if (percentiles === undefined) return out;
+      // Dots and their values over every curve, so no line hides a number.
+      const labels: string[] = [];
+      for (const entry of lines) {
+        const sorted = sortedOf(entry.values);
+        if (sorted.length === 0) continue;
+        for (const percent of DURATION_MARKS) {
+          if (percent < p0 || percent > p1) continue;
+          // At the percent, as the pane and the tick put it, on the line
+          // between the two sorted points either side of it.
+          const value = percentile(sorted, percent / 100);
+          const x = frame.left + ((percent - p0) / (p1 - p0)) * frame.width;
+          const y = entry.y(value);
+          if (y < frame.top || y > frame.top + frame.height) continue;
+          out.push(circle(x, y, MARK_R + MARK_RING, '#ffffff'));
+          out.push(circle(x, y, MARK_R, entry.stroke.color));
+          if (percentiles.values) {
+            labels.push(
+              text(formatNumber(value), x - 3, y - 3, {
+                size: LABEL_PT,
+                anchor: 'end',
+                fill: LABEL_INK,
+              }),
+            );
+          }
+        }
+      }
+      return [...out, ...labels];
+    },
+  };
+}

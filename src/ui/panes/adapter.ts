@@ -33,7 +33,16 @@ export function statedYearOf(input: ChartsInput, series: CaseSeries): number | u
 
 /** A group of header controls a type shows. The pane owns the elements. */
 export type PaneControl =
-  'zoom' | 'download' | 'limits' | 'dates' | 'overlay' | 'box' | 'xy' | 'xyColour' | 'interval';
+  | 'zoom'
+  | 'download'
+  | 'limits'
+  | 'dates'
+  | 'overlay'
+  | 'box'
+  | 'percentiles'
+  | 'xy'
+  | 'xyColour'
+  | 'interval';
 
 /** One render, as every pane sees it. */
 export interface PaneFrame {
@@ -61,6 +70,9 @@ export interface PaneElements {
   readonly overlayYears: HTMLInputElement;
   readonly boxDim: HTMLSelectElement;
   readonly boxValues: HTMLInputElement;
+  /** A duration pane's percentile dots, and their values beside them. */
+  readonly durationMarks: HTMLInputElement;
+  readonly durationValues: HTMLInputElement;
   readonly xySwap: HTMLButtonElement;
   readonly xyFit: HTMLInputElement;
   /** "Colour on": its `dataset.want` holds the choice, which a series option
@@ -161,6 +173,7 @@ export function figureShot(
     /** A one-series type: every further drawn line is refused with this. */
     onlyOne?: string;
     boxes?: FigureCapture['boxes'];
+    percentiles?: FigureCapture['percentiles'];
     xy?: FigureCapture['xy'];
     interval?: FigureCapture['interval'];
     wholeYear?: boolean;
@@ -215,6 +228,7 @@ export function figureShot(
       limits,
       realHours: axis ? axisRealHours(axis, counted, shown) : mostRealHours(counted),
       boxes: spec.boxes,
+      percentiles: spec.percentiles,
       xy: spec.xy,
       interval: spec.interval,
     },

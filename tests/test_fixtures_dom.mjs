@@ -257,6 +257,8 @@ export function paneElements() {
     overlayYears: check(false),
     boxDim,
     boxValues: check(false),
+    durationMarks: check(true),
+    durationValues: check(false),
     xySwap: new FakeElement('button'),
     xyFit: check(false),
     xyColour: select('none'),
