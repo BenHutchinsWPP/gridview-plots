@@ -54,6 +54,16 @@ export function spatialRefusal(quantity: string, unit: string): string | undefin
   return undefined;
 }
 
+/** Why the Interface Groups toggle is disabled for a quantity; the notes line says it too. */
+export function groupsRefusal(quantity: string): string {
+  const unit = unitOf(quantity);
+  const rule = ruleForUnit(unit);
+  if (rule?.class === 'INTENSIVE') {
+    return `${quantity} can't be added across interfaces: the sum of two paths' ${unit} is not a ${unit}.`;
+  }
+  return `${quantity} has no rule for adding it across interfaces, so its groups are not shown.`;
+}
+
 /** Whether a QUANTITY may combine, so the Interface Groups dropdown never
  * offers one it would refuse. */
 export function combinesAcrossInterfaces(quantity: string): boolean {

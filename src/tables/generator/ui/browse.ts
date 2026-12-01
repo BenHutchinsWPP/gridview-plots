@@ -283,7 +283,7 @@ function groupTabRows(ctx: GeneratorTabCtx): BrowseTab {
   const { tables, list, areas, scratch, keep, notes, quantity, unit, spatial, areaColumn } = ctx;
   const caseLabelOf = caseLabelsOf(tables);
   const { isPerUnit, effectiveUnit, capsOfSummed, capless } = ctx;
-  const actions = [{ id: 'edit-groups', label: 'Edit Groups…' }];
+  const actions = [{ id: 'edit-groups', label: 'Edit groups…' }];
   const groupsTabId = 'generator-groups';
   const groupsTabLabel = 'Generator Groups';
 
@@ -351,7 +351,7 @@ function groupTabRows(ctx: GeneratorTabCtx): BrowseTab {
       rows: [],
       columns,
       notes: [
-        'No generator groups are loaded yet — Edit Groups… builds them, or loads a membership CSV.',
+        'No generator groups are loaded yet — Edit groups… builds them, or loads a membership CSV.',
       ],
       actions,
     };

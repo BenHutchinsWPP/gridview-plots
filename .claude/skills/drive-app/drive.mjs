@@ -69,15 +69,33 @@ const tabLabel = (name) =>
   new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\(\\d+\\))?$`);
 export async function tab(page, name) {
   const label = tabLabel(name);
-  const button = page.locator('.browse-tab', { hasText: label });
+  // A kind and its groups share one strip tab, which reads "Generator" or
+  // "Generator Groups" by its toggle; Selected has no toggle.
+  const kind = name.replace(/ Groups$/, '');
+  const wantGroups = name.endsWith(' Groups');
+  const either = new RegExp(`^${kind.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( Groups)?$`);
+  const wrap = page.locator('.browse-tab-wrap').filter({
+    has: page.locator('.browse-tab', { hasText: either }),
+  });
+  const kindButton = wrap.locator('.browse-tab');
   // The drawer's detent is settled by the time a load ends, so after idle()
   // a closed drawer stays closed until the handle opens it.
   await idle(page);
   if ((await page.locator('#browse-drawer').getAttribute('data-detent')) === 'closed') {
     await page.locator('#browse-handle').click();
   }
-  await button.click();
-  await page.locator('.browse-tab.active', { hasText: label }).waitFor();
+  if ((await wrap.count()) === 0 || kind === 'Selected') {
+    await page.locator('.browse-tab', { hasText: label }).click();
+    await page.locator('.browse-tab.active', { hasText: label }).waitFor();
+    return;
+  }
+  await kindButton.click();
+  const toggle = wrap.locator('.browse-tab-groups');
+  if ((await toggle.count()) > 0) {
+    const pressed = (await toggle.getAttribute('aria-pressed')) === 'true';
+    if (pressed !== wantGroups) await toggle.click();
+  }
+  await page.locator('.browse-tab.active', { hasText: tabLabel(name) }).waitFor();
 }
 /** The Selected tab's button once it reads `Selected (n)`. */
 const selectedTab = (page, n) =>
@@ -115,7 +133,7 @@ export async function editGroup(
   beforeApply,
 ) {
   await tab(page, tabName);
-  await page.getByRole('button', { name: /Edit Groups/ }).click();
+  await page.getByRole('button', { name: /Edit groups/ }).click();
   const modal = page.locator('.modal-backdrop');
   const lists = modal.locator('.groups-list');
   if (create) {

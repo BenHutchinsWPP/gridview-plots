@@ -1905,10 +1905,12 @@ body:has(.import-dialog) .drop-overlay {
   padding: 0 8px;
 }
 
+/* Sized to its tabs, so Selected follows them rather than the toolbar,
+   whose width changes with the tab. */
 .browse-tabs {
   display: flex;
   gap: 4px;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -1916,22 +1918,77 @@ body:has(.import-dialog) .drop-overlay {
   scrollbar-width: thin;
 }
 
-.browse-tab {
+.browse-tab-pinned {
+  flex: 0 0 auto;
+  display: flex;
+}
+.browse-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  border-radius: 4px 4px 0 0;
+}
+/* The active tab is filled, as a spreadsheet's sheet tab is, and the fill
+   takes in its groups toggle so the pair reads as one tab. */
+.browse-tab-wrap:has(> .browse-tab.active),
+.browse-tab-pinned > .browse-tab.active {
+  background: var(--color-selection);
+}
+.browse-tab-groups {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: none;
   border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  margin: 0 -6px 0 4px;
+  padding: 3px 4px;
+}
+.browse-tab-groups:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--color-border);
+}
+.browse-tab-groups[aria-pressed='true'] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-bg-primary);
+}
+.browse-tab-groups:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.browse-tab {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  background: none;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
   border-radius: 4px 4px 0 0;
   color: var(--color-text-secondary);
   cursor: pointer;
   font: inherit;
-  padding: 4px 10px;
+  padding: 4px 10px 3px;
+}
+/* A hidden bold copy of the label holds every tab at its bold width, so
+   choosing a tab moves none of its neighbours. */
+.browse-tab::after {
+  content: attr(data-label);
+  font-weight: 600;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
 }
 .browse-tab:hover {
   color: var(--color-text-primary);
 }
 .browse-tab.active {
-  background: var(--color-bg-primary);
-  border-color: var(--color-border);
-  color: var(--color-text-primary);
+  border-bottom-color: var(--color-accent);
+  color: var(--color-accent);
+  font-weight: 600;
 }
 
 .browse-bar-right {

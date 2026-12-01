@@ -156,6 +156,22 @@ export function withheldFromGroups(variable: string): string | undefined {
 }
 
 /**
+ * The one-line reason Area Groups does not show a variable, for the drawer's
+ * disabled groups toggle and its notes line.
+ */
+export function groupsRefusal(variable: string): string {
+  const withheld = withheldFromGroups(variable);
+  if (withheld !== undefined) return withheld;
+  if (ruleFor(variable)?.series === 'WEIGHTED_MEAN') {
+    return `${variable} is a weighted mean with no weight column named, so its groups are not shown.`;
+  }
+  if (ruleFor(variable)?.series === 'MEAN') {
+    return `${variable} is a plain mean, which has no group total, so its groups are not shown.`;
+  }
+  return `${variable} has no rule for combining it across areas, so its groups are not shown.`;
+}
+
+/**
  * Area metrics that are ratios, rendered as whole percent. Not derived from
  * `class` (an intensive LMP is still a quantity); the signal is the rule's
  * `unit: "ratio"`, and tests/test_browse.mjs pins this set against it.

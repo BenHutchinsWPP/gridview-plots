@@ -38,6 +38,16 @@ export function spatialOf(unit: string): SpatialRule {
   return rule.class === 'EXTENSIVE' || rule.class === 'RATE' ? 'SUM' : 'REFUSE';
 }
 
+/** Why the Generator Groups toggle is disabled for a quantity; the notes line says it too. */
+export function groupsRefusal(quantity: string): string {
+  const unit = unitOf(quantity);
+  const rule = ruleForUnit(unit);
+  if (rule?.class === 'INTENSIVE') {
+    return `${quantity} can't be added across generators: the sum of two generators' ${unit} is not a ${unit}.`;
+  }
+  return `${quantity} has no rule for adding it across generators, so its groups are not shown.`;
+}
+
 /** `spatialOf` asked of a title, so the Groups tab can leave a refused
  * quantity out of its dropdown rather than show an empty table. */
 export function combinesAcrossGenerators(quantity: string): boolean {

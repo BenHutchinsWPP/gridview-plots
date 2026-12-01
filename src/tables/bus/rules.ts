@@ -59,6 +59,16 @@ export function spatialRefusal(quantity: string, unit: string): string | undefin
   return undefined;
 }
 
+/** Why the Bus Groups toggle is disabled for a quantity; the notes line says it too. */
+export function groupsRefusal(quantity: string): string {
+  const unit = unitOf(quantity);
+  const rule = ruleForUnit(unit);
+  if (rule?.class === 'INTENSIVE') {
+    return `${quantity} can't be added across buses: the sum of two buses' ${unit} is not a ${unit}.`;
+  }
+  return `${quantity} has no rule for adding it across buses, so its groups are not shown.`;
+}
+
 /** Whether a QUANTITY may combine, so the Bus Groups dropdown never offers
  * one it would refuse (see `combinesAcrossGenerators`). */
 export function combinesAcrossBuses(quantity: string): boolean {

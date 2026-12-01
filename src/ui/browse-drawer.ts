@@ -18,6 +18,13 @@ import { within } from './dom';
 import { browseDescriptor, browseTableCsv } from './browse-csv';
 import { longNote, wideColumnCount, wideWithheld, type HourlyLayout } from './hourly-csv';
 import type { YearSpan } from '../model/calendar';
+import {
+  rememberModes,
+  stripTabs,
+  toggleDestination,
+  withGroupsNote,
+  type StripTab,
+} from './browse-strip';
 import { createBrowsePopovers } from './browse-popovers';
 import { createBrowseDetent, type Detent } from './browse-detent';
 import { createBrowseTable } from './browse-table';
@@ -87,6 +94,11 @@ export interface BrowseTabSource {
   /** The tab honours `perUnit` ("% of range"). A kind's own answer, so the
    * drawer names no kind to decide it. */
   readonly offersRange?: boolean;
+  /** A groups tab names its entity tab; the strip folds it into that tab's
+   * toggle (`stripTabs`). */
+  readonly groupsOf?: string;
+  /** An entity tab names its groups tab, and why they are refused if so. */
+  readonly groups?: { readonly id: string; readonly refusal?: string };
 }
 
 export interface BrowseDrawerState {
@@ -224,6 +236,7 @@ export function createBrowseDrawer(
   slicerMount: HTMLElement,
 ): BrowseDrawer {
   const tabBar = within(root, '#browse-tabs');
+  const pinnedTab = within(root, '#browse-tab-pinned');
   const variableSelect = within<HTMLSelectElement>(root, '#browse-variable');
   const variableField = variableSelect.closest<HTMLElement>('.browse-field') ?? variableSelect;
   const perUnitToggle = within<HTMLButtonElement>(root, '#browse-per-unit');
@@ -251,6 +264,10 @@ export function createBrowseDrawer(
   /** Sort and filters per tab, kept across tab switches. */
   const views = new Map<string, ViewState>();
   let activeId = '';
+  /** Each kind's entity id -> the tab it was last left on (entity or groups). */
+  const tabModes = new Map<string, string>();
+  /** The strip's active tab, for the notes line's reason the groups are off. */
+  let activeStrip: StripTab | undefined;
   let perUnit = false;
   let latest: BrowseDrawerState = {
     tabs: [],
@@ -542,40 +559,109 @@ export function createBrowseDrawer(
   function renderTabs(tabs: readonly BrowseTabSource[]): void {
     // Rebuilt every render: the set is small, so rebuilding beats reconciling.
     tabBar.replaceChildren();
-    const entries = [
-      ...tabs.map((tab) => ({ id: tab.id, label: tab.label })),
-      { id: SELECTED, label: 'Selected' },
-    ];
+    pinnedTab.replaceChildren();
+    const pins = selection.list().length;
+    const selectedOpen = tabs.length > 0 || pins > 0;
     // The first kind tab, never Selected: with nothing loaded no tab is
     // active, so the drawer says so rather than showing an empty register.
     // Pins that outlived their tables keep Selected open, the one place
     // they can still be read and unpinned.
-    const pins = selection.list().length;
-    const selectedOpen = tabs.length > 0 || pins > 0;
     if (
-      !entries.some((entry) => entry.id === activeId) ||
+      (activeId !== SELECTED && !tabs.some((tab) => tab.id === activeId)) ||
       (activeId === SELECTED && !selectedOpen)
     ) {
-      activeId = tabs[0]?.id ?? (selectedOpen ? SELECTED : '');
+      // A groups tab that left the bar falls back to its own kind.
+      const own = tabs.find((tab) => tab.groups?.id === activeId);
+      const first = tabs.find((tab) => tab.groupsOf === undefined);
+      activeId = own?.id ?? first?.id ?? (selectedOpen ? SELECTED : '');
     }
-    for (const entry of entries) {
+    const strip = stripTabs(tabs, activeId, tabModes);
+    rememberModes(strip, tabModes);
+    activeStrip = strip.find((entry) => entry.active);
+    for (const entry of strip) {
+      const wrap = document.createElement('span');
+      wrap.className = 'browse-tab-wrap';
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'browse-tab';
-      button.textContent = entry.id === SELECTED ? `Selected (${pins})` : entry.label;
-      button.classList.toggle('active', entry.id === activeId);
-      if (entry.id === SELECTED && !selectedOpen) {
-        button.disabled = true;
-        button.title = 'Nothing is loaded or pinned.';
-      }
+      button.textContent = entry.label;
+      button.dataset.label = entry.label;
+      button.classList.toggle('active', entry.active);
       button.addEventListener('click', () => {
         if (activeId === entry.id) return;
         popovers.closePopover();
         activeId = entry.id;
         handlers.onTabChange(entry.id);
       });
-      tabBar.appendChild(button);
+      const { toggle } = entry;
+      if (toggle) {
+        const groupsButton = document.createElement('button');
+        groupsButton.type = 'button';
+        groupsButton.className = 'browse-tab-groups';
+        groupsButton.setAttribute('aria-pressed', String(toggle.pressed));
+        const kind = entry.label.replace(/ Groups$/, '').toLowerCase();
+        groupsButton.setAttribute('aria-label', `Show ${kind} groups`);
+        groupsButton.appendChild(groupsIcon());
+        // A pressed toggle can always be released.
+        groupsButton.disabled = !toggle.pressed && toggle.refusal !== undefined;
+        groupsButton.title =
+          toggle.refusal ?? (toggle.pressed ? `Show each ${kind}` : `Show ${kind} groups`);
+        groupsButton.addEventListener('click', () => {
+          popovers.closePopover();
+          const destination = toggleDestination(entry) ?? entry.id;
+          activeId = destination;
+          handlers.onTabChange(destination);
+        });
+        // Left of the label, so it stays under the pointer when pressing it
+        // lengthens the label to "… Groups".
+        wrap.appendChild(groupsButton);
+      }
+      wrap.appendChild(button);
+      tabBar.appendChild(wrap);
     }
+    const selected = document.createElement('button');
+    selected.type = 'button';
+    selected.className = 'browse-tab';
+    selected.textContent = `Selected (${pins})`;
+    selected.dataset.label = selected.textContent;
+    selected.classList.toggle('active', activeId === SELECTED);
+    if (!selectedOpen) {
+      selected.disabled = true;
+      selected.title = 'Nothing is loaded or pinned.';
+    }
+    selected.addEventListener('click', () => {
+      if (activeId === SELECTED) return;
+      popovers.closePopover();
+      activeId = SELECTED;
+      handlers.onTabChange(SELECTED);
+    });
+    pinnedTab.appendChild(selected);
+  }
+
+  /** The four-squares mark of the groups toggle. */
+  function groupsIcon(): SVGElement {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 12 12');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const [x, y] of [
+      [1, 1],
+      [7, 1],
+      [1, 7],
+      [7, 7],
+    ]) {
+      const rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', String(x));
+      rect.setAttribute('y', String(y));
+      rect.setAttribute('width', '4');
+      rect.setAttribute('height', '4');
+      rect.setAttribute('rx', '0.5');
+      rect.setAttribute('fill', 'currentColor');
+      svg.appendChild(rect);
+    }
+    return svg;
   }
 
   // -------------------------------------------------------- Selected tab
@@ -1003,9 +1089,10 @@ export function createBrowseDrawer(
     const view = builtView(tab, viewOf(tab.id));
     grid.paint(tab, view, visibleRows(tab, view));
 
-    const hasNotes = tab.notes.length > 0;
+    const notes = activeId === SELECTED ? tab.notes : withGroupsNote(activeStrip, tab.notes);
+    const hasNotes = notes.length > 0;
     const hasActions = Boolean(tab.actions && tab.actions.length > 0);
-    notesLine.textContent = tab.notes.join(' ');
+    notesLine.textContent = notes.join(' ');
     notesLine.hidden = !hasNotes;
 
     actionsContainer.replaceChildren();

@@ -608,4 +608,19 @@ function maskOf(hours) {
   ok('a summed series and a single plane cover every year of the span');
 }
 
+{
+  const { groupsRefusal, withheldFromGroups } = await import('../src/tables/area/rules.ts');
+  const weighted = 'Avg LMP Weighted by Gen ($/MWh)';
+  assert.equal(groupsRefusal(weighted), withheldFromGroups(weighted));
+  assert.equal(
+    groupsRefusal('Simple Average LMP($/MWh)'),
+    'Simple Average LMP($/MWh) is a plain mean, which has no group total, so its groups are not shown.',
+  );
+  assert.equal(
+    groupsRefusal('Frobnicate (zz)'),
+    'Frobnicate (zz) has no rule for combining it across areas, so its groups are not shown.',
+  );
+  ok('a refused variable says what its groups cannot do');
+}
+
 console.log(`\n${checks} checks passed`);

@@ -57,10 +57,15 @@ lsof -ti:5199 -sTCP:LISTEN | xargs -r kill
 - **The drawer** opens on its own after a load and starts closed after a
   restore. `tab()` clicks `#browse-handle` only when the drawer's
   `data-detent` is `closed`, then waits for the tab to turn `.active`. Tab buttons
-  are `.browse-tab` with text such as `Selected (4)`, so match them anchored:
-  "Interface" is a prefix of "Interface Groups".
+  are `.browse-tab` with text such as `Selected (4)`, so match them anchored.
+  A kind and its groups are one strip tab: the four-squares toggle
+  (`.browse-tab-groups`, `aria-pressed`) beside it flips its text between
+  "Interface" and "Interface Groups", so `tab(page, 'Interface Groups')`
+  clicks the kind, then the toggle if it is not pressed. A refused toggle
+  (Bus on LMP) is disabled and `tab()` for its groups would wait forever.
+  `Selected (n)` sits in `#browse-tab-pinned`, outside the scrolling tabs.
 - **Pin** by checking the row's `input[type=checkbox]` (`pinRow`).
-- **The interface group editor:** "Edit Groups…" on the Interface Groups tab,
+- **The interface group editor:** "Edit groups…" on the Interface Groups tab,
   "New group…" plus Add, then double-click a path to add it. Each member has a
   `.groups-mark` button reading forward or reversed; click it to flip.
   Double-clicking a member in the middle column removes it. Clicks inside the

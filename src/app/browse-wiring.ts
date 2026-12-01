@@ -13,20 +13,27 @@ import type { RankMemo } from '../kernels';
 import type { LookupTable, LookupVariant } from '../lookups/types';
 import type { RangeLimits } from '../series/range';
 import type { AreaQuery } from '../tables/area/types';
-import { combinesAcrossAreas } from '../tables/area/rules';
+import { combinesAcrossAreas, groupsRefusal as areaGroupsRefusal } from '../tables/area/rules';
 import { declareAreaTabs } from '../tables/area/ui/browse';
 import { areaAnswers } from '../tables/area/ui/retarget';
-import { combinesAcrossBuses } from '../tables/bus/rules';
+import { combinesAcrossBuses, groupsRefusal as busGroupsRefusal } from '../tables/bus/rules';
 import { declareBusTabs } from '../tables/bus/ui/browse';
 import { busAnswers } from '../tables/bus/ui/retarget';
 import { derivedAttribute } from '../tables/generator/derived';
-import { combinesAcrossGenerators } from '../tables/generator/rules';
+import {
+  combinesAcrossGenerators,
+  groupsRefusal as generatorGroupsRefusal,
+} from '../tables/generator/rules';
 import { declareGeneratorTabs } from '../tables/generator/ui/browse';
 import { generatorAnswers } from '../tables/generator/ui/retarget';
-import { combinesAcrossInterfaces } from '../tables/interface/rules';
+import {
+  combinesAcrossInterfaces,
+  groupsRefusal as interfaceGroupsRefusal,
+} from '../tables/interface/rules';
 import { declareInterfaceTabs } from '../tables/interface/ui/browse';
 import { interfaceAnswers } from '../tables/interface/ui/retarget';
 import type { BrowseRowRef, SelectionEntry } from '../ui/browse-model';
+import { carriedVariable, pairTabs } from '../ui/browse-strip';
 import type {
   BrowseDrawer,
   BrowseDrawerHandlers,
@@ -76,6 +83,16 @@ const TAB_OFFERS: Readonly<
   'generator-groups': combinesAcrossGenerators,
   'bus-groups': combinesAcrossBuses,
   'interface-groups': combinesAcrossInterfaces,
+};
+
+/** Why a groups tab cannot show a variable, for the entity tab's disabled
+ * groups toggle. Keyed like `TAB_OFFERS`, and refused exactly when that
+ * predicate refuses. */
+const TAB_REFUSALS: Readonly<Record<string, (variable: string) => string>> = {
+  'area-groups': areaGroupsRefusal,
+  'generator-groups': generatorGroupsRefusal,
+  'bus-groups': busGroupsRefusal,
+  'interface-groups': interfaceGroupsRefusal,
 };
 
 /** One kind's switch answers over its loaded tables, with the rule its
@@ -229,7 +246,7 @@ export function createBrowseWiring(host: BrowseWiringHost) {
     // Bar order: each kind's entity tab then its groups tab. Empty tabs are
     // hidden but stay in the signature, since a kind losing its last table
     // changes what a rebuild produces.
-    return [
+    const declared = [
       ...declareAreaTabs(area, areaGroups, browseScratch, browseRanks, areaMemberships),
       ...declareGeneratorTabs(
         generator,
@@ -251,6 +268,15 @@ export function createBrowseWiring(host: BrowseWiringHost) {
       ),
       ...declareInterfaceTabs(iface, ifaceGroups, browseScratch, browseRanks, host.interfaceRange),
     ];
+    // The strip shows each kind and its groups as one tab, so each side names
+    // the other; the kinds' own declarations keep their ids and labels.
+    return pairTabs(
+      declared,
+      PAIRED_TABS,
+      (id) => TAB_OFFERS[id] !== undefined,
+      (groupsId, variable) => browse.offered(groupsId, variable),
+      (groupsId, variable) => TAB_REFUSALS[groupsId]?.(variable) ?? '',
+    );
   }
 
   const handlers: BrowseDrawerHandlers = {
@@ -356,7 +382,15 @@ export function createBrowseWiring(host: BrowseWiringHost) {
       browseDrawer.setPerUnit(on);
       browseDrawer.replacePins(retargetPercent(browseDrawer.selection(), on, pinRetargets()), true);
     },
-    onTabChange() {
+    onTabChange(tabId) {
+      // One variable per kind across the toggle: the tab now shown takes the
+      // one its pair was showing when it can answer for it.
+      const paired = PAIRED_TABS[tabId];
+      const carried = carriedVariable(
+        paired === undefined ? undefined : browse.variable(paired),
+        (variable) => browse.offered(tabId, variable),
+      );
+      if (carried !== undefined) browse.set(tabId, carried);
       // The variable dropdown belongs to the kind on screen, so a tab switch
       // is a re-render like any other view change. It moves no selection.
       host.render();

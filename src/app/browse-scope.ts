@@ -129,6 +129,8 @@ export interface BrowseScopes {
     offers?: (variable: string, holders: readonly T['data'][]) => boolean,
   ): BrowseScope<T['data']>;
   set(kind: string, variable: string): void;
+  /** The variable this kind's tab last settled on, if it has been scoped. */
+  variable(kind: string): string | undefined;
   /** Whether this kind's last scope offered `variable`, without re-running the
    * predicate. An unscoped kind refuses nothing. */
   offered(kind: string, variable: string): boolean;
@@ -149,6 +151,8 @@ export function createBrowseScopes(): BrowseScopes {
     set: (kind, variable) => {
       variables.set(kind, variable);
     },
+
+    variable: (kind) => variables.get(kind),
 
     offered: (kind, variable) => offeredByKind.get(kind)?.includes(variable) ?? true,
 

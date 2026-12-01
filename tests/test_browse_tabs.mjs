@@ -12,6 +12,8 @@ import assert from 'node:assert/strict';
 import './test_loader.mjs';
 
 const { collectBrowseTabs } = await import('../src/app/browse-tabs.ts');
+const { stripTabs, rememberModes, toggleDestination, withGroupsNote, pairTabs, carriedVariable } =
+  await import('../src/ui/browse-strip.ts');
 
 let passed = 0;
 function check(label, fn) {
@@ -187,6 +189,175 @@ check('two tabs cannot swap signatures without the whole one moving', () => {
   const first = collectBrowseTabs([tab('area', 'a'), tab('bus', 'b')], SHARED, 'area').signature;
   const second = collectBrowseTabs([tab('area', 'b'), tab('bus', 'a')], SHARED, 'area').signature;
   assert.notEqual(first, second);
+});
+
+// --- 4. the strip: a kind and its groups are one tab -----------------------
+
+check('collectBrowseTabs passes groupsOf and groups through', () => {
+  const out = collectBrowseTabs(
+    [
+      { ...tab('bus', 'b'), groups: { id: 'bus-groups', refusal: 'no' } },
+      { ...tab('bus-groups', 'bg'), groupsOf: 'bus' },
+      tab('interface', 'i'),
+    ],
+    SHARED,
+    '',
+  );
+  assert.deepEqual(out.tabs[0].groups, { id: 'bus-groups', refusal: 'no' });
+  assert.equal(out.tabs[1].groupsOf, 'bus');
+  assert.equal(out.tabs[2].groups, undefined);
+  assert.equal(out.tabs[2].groupsOf, undefined);
+});
+
+const src = (id, label, extra = {}) => ({ id, label, ...extra });
+const PAIR = [
+  src('generator', 'Generator', { groups: { id: 'generator-groups' } }),
+  src('generator-groups', 'Generator Groups', { groupsOf: 'generator' }),
+  src('bus', 'Bus', { groups: { id: 'bus-groups', refusal: 'LMP can not be added' } }),
+  src('bus-groups', 'Bus Groups', { groupsOf: 'bus' }),
+  src('calculations', 'Calculations'),
+];
+const none = new Map();
+
+check('a pair is one tab; a groups source never gets its own', () => {
+  const tabs = stripTabs(PAIR, 'generator', none);
+  assert.deepEqual(
+    tabs.map((t) => t.id),
+    ['generator', 'bus', 'calculations'],
+  );
+  assert.equal(tabs[0].label, 'Generator');
+  assert.equal(tabs[0].active, true);
+  assert.deepEqual(tabs[0].toggle, { pressed: false, target: 'generator-groups' });
+});
+
+check('label and pressed follow the active mode', () => {
+  const tabs = stripTabs(PAIR, 'generator-groups', none);
+  assert.equal(tabs[0].id, 'generator-groups');
+  assert.equal(tabs[0].label, 'Generator Groups');
+  assert.equal(tabs[0].active, true);
+  assert.deepEqual(tabs[0].toggle, { pressed: true, target: 'generator' });
+});
+
+check('a remembered groups mode returns when the kind is clicked again', () => {
+  const tabs = stripTabs(PAIR, 'calculations', new Map([['generator', 'generator-groups']]));
+  assert.equal(tabs[0].id, 'generator-groups');
+  assert.equal(tabs[0].active, false);
+  assert.equal(tabs[0].toggle.pressed, true);
+});
+
+check('a refused toggle carries the refusal, and a remembered groups mode falls back', () => {
+  const tabs = stripTabs(PAIR, 'generator', new Map([['bus', 'bus-groups']]));
+  assert.equal(tabs[1].id, 'bus');
+  assert.equal(tabs[1].label, 'Bus');
+  assert.equal(tabs[1].toggle.pressed, false);
+  assert.equal(tabs[1].toggle.refusal, 'LMP can not be added');
+});
+
+check('an absent groups source gives the fallback refusal', () => {
+  const tabs = stripTabs([PAIR[0]], 'generator', new Map([['generator', 'generator-groups']]));
+  assert.equal(tabs[0].id, 'generator');
+  assert.equal(tabs[0].toggle.refusal, 'No groups can be shown for this variable.');
+});
+
+check('a source with neither field gets no toggle', () => {
+  const tabs = stripTabs(PAIR, 'calculations', none);
+  assert.equal(tabs[2].toggle, undefined);
+  assert.equal(tabs[2].active, true);
+});
+
+check('Selected active leaves every kind in its remembered mode', () => {
+  const tabs = stripTabs(PAIR, 'selected', new Map([['generator', 'generator-groups']]));
+  assert.equal(
+    tabs.some((t) => t.active),
+    false,
+  );
+  assert.equal(tabs[0].label, 'Generator Groups');
+});
+
+// --- 5. the toggle's rules, which the drawer and wiring only apply -----------
+
+check('an active groups tab stays pressed and enabled when its variable is refused', () => {
+  const tabs = stripTabs(PAIR, 'bus-groups', none);
+  assert.equal(tabs[1].id, 'bus-groups');
+  assert.equal(tabs[1].active, true);
+  assert.equal(tabs[1].toggle.pressed, true);
+  assert.equal(toggleDestination(tabs[1]), 'bus');
+});
+
+check('a groups tab that left the bar while shown falls back to its own kind', () => {
+  const declared = [tab('area', 'a'), { ...tab('bus', 'b'), groups: { id: 'bus-groups' } }];
+  const out = collectBrowseTabs(declared, SHARED, 'bus-groups');
+  assert.equal(out.activeId, 'bus');
+});
+
+check('the remembered mode is kept per kind, written from the active tab only', () => {
+  const modes = new Map();
+  rememberModes(stripTabs(PAIR, 'generator-groups', modes), modes);
+  assert.equal(modes.get('generator'), 'generator-groups');
+  assert.equal(modes.has('bus'), false);
+  rememberModes(stripTabs(PAIR, 'bus', modes), modes);
+  assert.equal(modes.get('bus'), 'bus');
+  assert.equal(modes.get('generator'), 'generator-groups');
+  rememberModes(stripTabs(PAIR, 'calculations', modes), modes);
+  assert.equal(modes.get('generator'), 'generator-groups');
+});
+
+check('a toggle on an inactive kind brings it up in its remembered mode, not flipped', () => {
+  const tabs = stripTabs(PAIR, 'calculations', new Map([['generator', 'generator-groups']]));
+  assert.equal(toggleDestination(tabs[0]), 'generator-groups');
+  assert.equal(toggleDestination(stripTabs(PAIR, 'generator', none)[0]), 'generator-groups');
+  assert.equal(toggleDestination(tabs[2]), undefined);
+});
+
+check('the notes line opens with why groups are off, once', () => {
+  const off = stripTabs(PAIR, 'bus', none)[1];
+  assert.deepEqual(withGroupsNote(off, ['n1']), ['Groups are off: LMP can not be added', 'n1']);
+  assert.deepEqual(withGroupsNote(off, ['LMP can not be added']), [
+    'Groups are off: LMP can not be added',
+  ]);
+  assert.deepEqual(withGroupsNote(stripTabs(PAIR, 'generator', none)[0], ['n1']), ['n1']);
+  assert.deepEqual(withGroupsNote(stripTabs(PAIR, 'bus-groups', none)[1], ['n1']), ['n1']);
+});
+
+check('an entity tab is refused exactly when its groups tab does not offer the variable', () => {
+  const declared = [
+    { id: 'bus', scope: { variable: 'LMP' } },
+    { id: 'bus-groups', scope: { variable: 'Load' } },
+    { id: 'area', scope: { variable: 'Load' } },
+  ];
+  const out = pairTabs(
+    declared,
+    { bus: 'bus-groups', 'bus-groups': 'bus' },
+    (id) => id.endsWith('-groups'),
+    (_id, variable) => variable !== 'LMP',
+    (_id, variable) => `no ${variable}`,
+  );
+  assert.deepEqual(out[0].groups, { id: 'bus-groups', refusal: 'no LMP' });
+  assert.equal(out[1].groupsOf, 'bus');
+  assert.equal(out[2].groups, undefined);
+  const ok = pairTabs(
+    [declared[0]],
+    { bus: 'bus-groups' },
+    () => false,
+    () => true,
+    () => 'x',
+  );
+  assert.deepEqual(ok[0].groups, { id: 'bus-groups' });
+});
+
+check('a variable carries across the toggle only when the new tab offers it', () => {
+  assert.equal(
+    carriedVariable('Load', (v) => v === 'Load'),
+    'Load',
+  );
+  assert.equal(
+    carriedVariable('LMP', (v) => v === 'Load'),
+    undefined,
+  );
+  assert.equal(
+    carriedVariable(undefined, () => true),
+    undefined,
+  );
 });
 
 console.log(`\n${passed} checks passed`);

@@ -1935,7 +1935,7 @@ const interfaceTableIn = (data) => ({
     });
     assert.equal(groupTab.id, 'bus-groups');
     assert.equal(groupTab.label, 'Bus Groups');
-    assert.deepEqual(groupTab.actions, [{ id: 'edit-groups', label: 'Edit Groups…' }]);
+    assert.deepEqual(groupTab.actions, [{ id: 'edit-groups', label: 'Edit groups…' }]);
     assert.deepEqual(
       groupTab.rows.map((row) => row.groupValue),
       ['West', 'Metro'],
@@ -2072,7 +2072,7 @@ const interfaceTableIn = (data) => ({
     });
     assert.equal(groupTab.id, 'interface-groups');
     assert.equal(groupTab.label, 'Interface Groups');
-    assert.deepEqual(groupTab.actions, [{ id: 'edit-groups', label: 'Edit Groups…' }]);
+    assert.deepEqual(groupTab.actions, [{ id: 'edit-groups', label: 'Edit groups…' }]);
     // "Nothing Here" names a path no case carries, so it is no row at all --
     // the same rule the other kinds' group tabs apply.
     assert.deepEqual(
@@ -2340,7 +2340,7 @@ const interfaceTableIn = (data) => ({
   });
   assert.equal(dedicatedGroupTab.id, 'area-groups');
   assert.equal(dedicatedGroupTab.label, 'Area Groups');
-  assert.deepEqual(dedicatedGroupTab.actions, [{ id: 'edit-groups', label: 'Edit Groups…' }]);
+  assert.deepEqual(dedicatedGroupTab.actions, [{ id: 'edit-groups', label: 'Edit groups…' }]);
   assert.ok(!dedicatedGroupTab.columns.find((c) => c.key === 'group').groupable);
   assert.ok(dedicatedGroupTab.rows.some((r) => r.groupValue === 'Northwest'));
   ok('dedicated AreaGroups tab builds with action button and non-groupable group column');
@@ -2601,7 +2601,7 @@ const interfaceTableIn = (data) => ({
 
   assert.equal(tab.id, 'generator-groups');
   assert.equal(tab.label, 'Generator Groups');
-  assert.deepEqual(tab.actions, [{ id: 'edit-groups', label: 'Edit Groups…' }]);
+  assert.deepEqual(tab.actions, [{ id: 'edit-groups', label: 'Edit groups…' }]);
   ok('the groups tab is a dedicated tab with the editor action');
 
   assert.deepEqual(
@@ -2779,7 +2779,7 @@ const interfaceTableIn = (data) => ({
     isGroupTab: true,
   });
   assert.equal(emptyTab.rows.length, 0);
-  assert.deepEqual(emptyTab.actions, [{ id: 'edit-groups', label: 'Edit Groups…' }]);
+  assert.deepEqual(emptyTab.actions, [{ id: 'edit-groups', label: 'Edit groups…' }]);
   assert.ok(emptyTab.notes.some((note) => /No generator groups/.test(note)));
   ok('with no membership loaded the tab says so and keeps the editor action');
 

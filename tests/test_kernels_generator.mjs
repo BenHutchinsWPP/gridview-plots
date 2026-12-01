@@ -280,4 +280,17 @@ function makeCase({
   ok('a generator plane over a three-year span is copied and summed whole');
 }
 
+{
+  const { groupsRefusal } = await import('../src/tables/generator/rules.ts');
+  assert.equal(
+    groupsRefusal('LMP ($/MWh)'),
+    "LMP ($/MWh) can't be added across generators: the sum of two generators' $/MWh is not a $/MWh.",
+  );
+  assert.equal(
+    groupsRefusal('Frobnicate (zz)'),
+    'Frobnicate (zz) has no rule for adding it across generators, so its groups are not shown.',
+  );
+  ok('a refused quantity says what its groups cannot do, by unit');
+}
+
 console.log(`\n${checks} checks passed.`);

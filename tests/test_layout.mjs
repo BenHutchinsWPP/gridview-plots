@@ -63,8 +63,8 @@ const html = readFileSync(join(root, 'index.html'), 'utf8');
 
 /** The declaration block of a flat (non-nested, non-media-query) rule. */
 function rule(selector) {
-  const start = css.indexOf(selector + ' {');
-  assert.ok(start >= 0, `styles.css has a ${selector} rule`);
+  const start = css.indexOf('\n' + selector + ' {') + 1;
+  assert.ok(start > 0, `styles.css has a ${selector} rule`);
   const end = css.indexOf('}', start);
   assert.ok(end > start, `styles.css closes the ${selector} rule`);
   return css.slice(start, end);
@@ -83,6 +83,50 @@ for (const selector of ['.gv-section .pane', '.gv-section .pane-body']) {
 }
 
 console.log('ok - the height chain clips at .pane and .pane-body');
+
+// The active drawer tab reads as current (accent text and underline), not as a
+// grey-boxed button like the filled groups toggle beside it.
+{
+  const active = rule('.browse-tab.active');
+  assert.ok(active.includes('var(--color-accent)'), 'the active tab uses the accent colour');
+  assert.ok(active.includes('font-weight: 600'), 'the active tab is bolder');
+  assert.ok(
+    !active.includes('border-color: var(--color-border)'),
+    'the active tab draws no grey box',
+  );
+  assert.ok(
+    css.includes('.browse-tab-wrap:has(> .browse-tab.active)') &&
+      css.includes(
+        '.browse-tab-pinned > .browse-tab.active {\n  background: var(--color-selection);',
+      ),
+    'the active tab, its groups toggle included, is filled with the selection tint',
+  );
+  console.log('ok - the active drawer tab reads as current');
+}
+
+// Choosing a tab moves no tab: each reserves its bold width with a hidden bold
+// copy of its label, and the groups toggle sits left of the label, so pressing
+// it (which lengthens the label to "… Groups") leaves it under the pointer.
+{
+  const after = rule('.browse-tab::after');
+  assert.ok(after.includes('attr(data-label)'), 'the reserve copies the label');
+  assert.ok(after.includes('font-weight: 600'), 'the reserve is as bold as the active tab');
+  assert.ok(after.includes('visibility: hidden'), 'the reserve is not seen');
+  const drawer = readFileSync(
+    join(dirname(new URL(import.meta.url).pathname), '../src/ui/browse-drawer.ts'),
+    'utf8',
+  );
+  assert.equal(
+    (drawer.match(/\.dataset\.label = /g) ?? []).length,
+    2,
+    'every drawer tab, Selected included, carries its label for the reserve',
+  );
+  assert.ok(
+    drawer.indexOf('wrap.appendChild(groupsButton)') < drawer.indexOf('wrap.appendChild(button)'),
+    'the groups toggle is placed before the tab label',
+  );
+  console.log('ok - choosing a drawer tab moves no tab');
+}
 
 // ------------------------------------------------------------------- (b)
 //

@@ -371,4 +371,17 @@ function makeCase({
   ok('a interface plane over a three-year span is copied and summed whole');
 }
 
+{
+  const { groupsRefusal } = await import('../src/tables/interface/rules.ts');
+  assert.equal(
+    groupsRefusal('LMP ($/MWh)'),
+    "LMP ($/MWh) can't be added across interfaces: the sum of two paths' $/MWh is not a $/MWh.",
+  );
+  assert.equal(
+    groupsRefusal('Frobnicate (zz)'),
+    'Frobnicate (zz) has no rule for adding it across interfaces, so its groups are not shown.',
+  );
+  ok('a refused quantity says what its groups cannot do, by unit');
+}
+
 console.log(`\n${checks} checks passed.`);

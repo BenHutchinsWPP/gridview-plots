@@ -393,7 +393,10 @@ assert.match(
 // Pins that outlived their tables keep the Selected tab reachable,
 assert.match(drawer, /const selectedOpen = tabs\.length > 0 \|\| pins > 0;/);
 // and land there when the last kind tab goes, not on "Nothing loaded yet".
-assert.match(drawer, /activeId = tabs\[0\]\?\.id \?\? \(selectedOpen \? SELECTED : ''\);/);
+assert.match(
+  drawer,
+  /activeId = own\?\.id \?\? first\?\.id \?\? \(selectedOpen \? SELECTED : ''\);/,
+);
 // The Selected tab finds its pins by id, never by scanning every row.
 {
   const build = drawer.match(/function buildSelectedTab\([\s\S]*?\n  \}\n/)?.[0] ?? '';
@@ -540,6 +543,41 @@ for (const [constant, block] of [
   );
 }
 
+assert.ok(
+  html.includes('id="browse-tab-pinned"'),
+  'index.html carries #browse-tab-pinned in the drawer bar, so Selected (n) sits outside the ' +
+    'scrolling kind tabs',
+);
+assert.ok(
+  read('src/ui/browse-drawer.ts').includes("within(root, '#browse-tab-pinned')"),
+  'the drawer resolves #browse-tab-pinned with within(root, ...)',
+);
+{
+  // The drawer applies the strip's rules (tested in test_browse_tabs.mjs); it
+  // cannot load under Node, so its use of them is pinned here.
+  const drawerSrc = read('src/ui/browse-drawer.ts');
+  const wiringSrc = read('src/app/browse-wiring.ts');
+  for (const [text, needle, what] of [
+    [drawerSrc, 'rememberModes(strip, tabModes)', "the drawer records each kind's mode"],
+    [
+      drawerSrc,
+      'tabs.find((tab) => tab.groups?.id === activeId)',
+      'a vanished groups tab falls back to its kind',
+    ],
+    [drawerSrc, 'toggleDestination(entry)', 'a toggle click goes where toggleDestination says'],
+    [drawerSrc, 'withGroupsNote(activeStrip, tab.notes)', 'the notes line says why groups are off'],
+    [drawerSrc, '`Show ${kind} groups`', 'each toggle names its kind'],
+    [
+      drawerSrc,
+      '!toggle.pressed && toggle.refusal !== undefined',
+      'only an unpressed toggle is disabled',
+    ],
+    [wiringSrc, 'pairTabs(', 'the wiring names each pair through pairTabs'],
+    [wiringSrc, 'carriedVariable(', 'a tab change carries the variable through carriedVariable'],
+  ]) {
+    assert.ok(text.includes(needle), what);
+  }
+}
 assert.ok(
   html.includes('id="browse-resize"'),
   'index.html carries the #browse-resize grip inside the browse drawer',

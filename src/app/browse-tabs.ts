@@ -29,6 +29,10 @@ export interface DeclaredTab<B> {
   readonly build: B;
   /** Carried to the drawer as declared (`BrowseTabSource.offersRange`). */
   readonly offersRange?: boolean;
+  /** A groups tab names its entity tab (`StripSource.groupsOf`). */
+  readonly groupsOf?: string;
+  /** An entity tab names its groups tab and why they may be refused. */
+  readonly groups?: { readonly id: string; readonly refusal?: string };
 }
 
 export interface CollectedTabs<B> {
@@ -38,6 +42,8 @@ export interface CollectedTabs<B> {
     readonly label: string;
     readonly build: B;
     readonly offersRange?: boolean;
+    readonly groupsOf?: string;
+    readonly groups?: { readonly id: string; readonly refusal?: string };
   }[];
   readonly signature: string;
   /** The scope the variable dropdown reads: the preferred tab's if it is on
@@ -63,7 +69,10 @@ export function collectBrowseTabs<B>(
   for (const key of Object.keys(shared).sort()) parts.push(`${key}=${shared[key]}`);
 
   const tabs = declared.filter((tab) => tab.scope.tables.length > 0);
-  const preferred = tabs.find((tab) => tab.id === preferredId);
+  // A groups tab that left the bar while shown falls back to its own kind.
+  const preferred =
+    tabs.find((tab) => tab.id === preferredId) ??
+    tabs.find((tab) => tab.groups?.id === preferredId);
   const active = preferred ?? tabs[0];
 
   return {
@@ -72,6 +81,8 @@ export function collectBrowseTabs<B>(
       label: tab.label,
       build: tab.build,
       ...(tab.offersRange ? { offersRange: true } : {}),
+      ...(tab.groupsOf === undefined ? {} : { groupsOf: tab.groupsOf }),
+      ...(tab.groups === undefined ? {} : { groups: tab.groups }),
     })),
     signature: parts.join(' :: '),
     shown: active?.scope,

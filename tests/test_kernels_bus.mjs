@@ -335,4 +335,17 @@ function makeCase({
   ok('a bus plane over a three-year span is copied and summed whole');
 }
 
+{
+  const { groupsRefusal } = await import('../src/tables/bus/rules.ts');
+  assert.equal(
+    groupsRefusal('LMP ($/MWh)'),
+    "LMP ($/MWh) can't be added across buses: the sum of two buses' $/MWh is not a $/MWh.",
+  );
+  assert.equal(
+    groupsRefusal('Frobnicate (zz)'),
+    'Frobnicate (zz) has no rule for adding it across buses, so its groups are not shown.',
+  );
+  ok('a refused quantity says what its groups cannot do, by unit');
+}
+
 console.log(`\n${checks} checks passed.`);

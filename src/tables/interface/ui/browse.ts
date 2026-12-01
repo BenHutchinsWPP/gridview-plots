@@ -185,7 +185,7 @@ export function buildInterfaceTab(input: InterfaceBrowseInput): BrowseTab {
 function groupTabRows(input: InterfaceBrowseInput, notes: string[]): BrowseTab {
   const { tables, keep } = input;
   const caseLabelOf = caseLabelsOf(tables);
-  const actions = [{ id: 'edit-groups', label: 'Edit Groups…' }];
+  const actions = [{ id: 'edit-groups', label: 'Edit groups…' }];
   const groupsTabId = 'interface-groups';
   const groupsTabLabel = 'Interface Groups';
 
@@ -254,7 +254,7 @@ function groupTabRows(input: InterfaceBrowseInput, notes: string[]): BrowseTab {
       rows: [],
       columns,
       notes: [
-        'No interface groups are loaded yet — Edit Groups… builds them, or loads a ' +
+        'No interface groups are loaded yet — Edit groups… builds them, or loads a ' +
           'membership CSV.',
       ],
       actions,

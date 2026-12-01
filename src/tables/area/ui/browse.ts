@@ -108,7 +108,7 @@ export function buildAreaTab(input: AreaBrowseInput): BrowseTab {
     groupRefusal = `"${variable}" has no aggregation rule for combining areas.`;
   }
 
-  const actions = input.isGroupTab ? [{ id: 'edit-groups', label: 'Edit Groups…' }] : undefined;
+  const actions = input.isGroupTab ? [{ id: 'edit-groups', label: 'Edit groups…' }] : undefined;
 
   // -------------------------------------------------------- group-by mode
   const byCase = !input.isGroupTab && canGroup && groupBy === CASE_COLUMN_KEY;

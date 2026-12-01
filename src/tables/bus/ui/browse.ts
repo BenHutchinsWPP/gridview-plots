@@ -376,7 +376,7 @@ function groupTabRows(
 ): BrowseTab {
   const { tables, list, areas, keep } = input;
   const caseLabelOf = caseLabelsOf(tables);
-  const actions = [{ id: 'edit-groups', label: 'Edit Groups…' }];
+  const actions = [{ id: 'edit-groups', label: 'Edit groups…' }];
   const groupsTabId = 'bus-groups';
   const groupsTabLabel = 'Bus Groups';
 
@@ -430,7 +430,7 @@ function groupTabRows(
       rows: [],
       columns,
       notes: [
-        'No bus groups are loaded yet — Edit Groups… builds them, or loads a membership CSV.',
+        'No bus groups are loaded yet — Edit groups… builds them, or loads a membership CSV.',
       ],
       actions,
     };

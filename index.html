@@ -79,8 +79,10 @@
         <span id="browse-handle-label">Browse</span>
       </button>
       <div class="browse-bar">
-        <!-- Kind tabs on the left, filled per loaded kind, plus Selected. -->
+        <!-- Kind tabs on the left, filled per loaded kind, each with its groups toggle. -->
         <div id="browse-tabs" class="browse-tabs"></div>
+        <!-- Selected (n), outside the scrolling kind tabs so it never clips. -->
+        <div id="browse-tab-pinned" class="browse-tab-pinned"></div>
         <div class="browse-bar-right">
           <label class="browse-field">Variable
             <select id="browse-variable" class="browse-variable"></select>
