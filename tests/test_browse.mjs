@@ -178,10 +178,10 @@ const GOLDEN_STATS_CSV = [
   '# Variable: Generation (MWh)',
   '# Hours: Jan; HE 1-6',
   '',
-  'Case,Generator,Fuel Type (Cleaned),Area Name,PSSEMaxCap(MW),FuelType,Min,Max,Average,StdDev,p25,p75,Cap factor (%)',
-  'Case 1,ALDER,Coal,AREA_AE,200,Coal,10,10,10,0,10,10,0.05',
-  'Case 1,BIRCH,Coal,AREA_NV,120,Coal,20,20,20,0,20,20,0.16666666666666666',
-  'Case 1,CEDAR,Natural Gas,AREA_AE,80,Gas,30,30,30,0,30,30,0.375',
+  'Case,Generator,Bus ID,Fuel Type (Cleaned),Area Name,PSSEMaxCap(MW),FuelType,Min,Max,Average,StdDev,p25,p75,Cap factor (%)',
+  'Case 1,ALDER,101,Coal,AREA_AE,200,Coal,10,10,10,0,10,10,0.05',
+  'Case 1,BIRCH,102,Coal,AREA_NV,120,Coal,20,20,20,0,20,20,0.16666666666666666',
+  'Case 1,CEDAR,103,Natural Gas,AREA_AE,80,Gas,30,30,30,0,30,30,0.375',
   '',
   '=====',
   '# Cases: Case 1',
@@ -189,9 +189,9 @@ const GOLDEN_STATS_CSV = [
   '# Hours: Jan; HE 1-6',
   '# Column filters: Area Name: contains AREA_AE',
   '',
-  'Case,Generator,Fuel Type (Cleaned),Area Name,PSSEMaxCap(MW),FuelType,Min,Max,Average,StdDev,p25,p75,Cap factor (%)',
-  'Case 1,CEDAR,Natural Gas,AREA_AE,80,Gas,30,30,30,0,30,30,0.375',
-  'Case 1,ALDER,Coal,AREA_AE,200,Coal,10,10,10,0,10,10,0.05',
+  'Case,Generator,Bus ID,Fuel Type (Cleaned),Area Name,PSSEMaxCap(MW),FuelType,Min,Max,Average,StdDev,p25,p75,Cap factor (%)',
+  'Case 1,CEDAR,103,Natural Gas,AREA_AE,80,Gas,30,30,30,0,30,30,0.375',
+  'Case 1,ALDER,101,Coal,AREA_AE,200,Coal,10,10,10,0,10,10,0.05',
   '',
   '=====',
   '# Cases: Case 1',
@@ -210,10 +210,10 @@ const GOLDEN_STATS_CSV = [
   '# Hours: Jan; HE 1-6',
   '# % of range: values are ratios of range (0.42 = 42%); every series of its limit (summed, for a group), else of its own peak',
   '',
-  'Case,Generator,Fuel Type (Cleaned),Area Name,PSSEMaxCap(MW),FuelType,Min (%),Max (%),Average (%),StdDev (%),p25 (%),p75 (%)',
-  'Case 1,ALDER,Coal,AREA_AE,200,Coal,0.05000000074505806,0.05000000074505806,0.05000000074505806,0,0.05000000074505806,0.05000000074505806',
-  'Case 1,BIRCH,Coal,AREA_NV,120,Coal,0.1666666716337204,0.1666666716337204,0.1666666716337204,0,0.1666666716337204,0.1666666716337204',
-  'Case 1,CEDAR,Natural Gas,AREA_AE,80,Gas,0.375,0.375,0.375,0,0.375,0.375',
+  'Case,Generator,Bus ID,Fuel Type (Cleaned),Area Name,PSSEMaxCap(MW),FuelType,Min (%),Max (%),Average (%),StdDev (%),p25 (%),p75 (%)',
+  'Case 1,ALDER,101,Coal,AREA_AE,200,Coal,0.05000000074505806,0.05000000074505806,0.05000000074505806,0,0.05000000074505806,0.05000000074505806',
+  'Case 1,BIRCH,102,Coal,AREA_NV,120,Coal,0.1666666716337204,0.1666666716337204,0.1666666716337204,0,0.1666666716337204,0.1666666716337204',
+  'Case 1,CEDAR,103,Natural Gas,AREA_AE,80,Gas,0.375,0.375,0.375,0,0.375,0.375',
   '',
   '=====',
   '# Cases: Case 1',
@@ -221,10 +221,10 @@ const GOLDEN_STATS_CSV = [
   '# Hours: Jan; HE 1-6',
   '# % of range: values are ratios of range (0.42 = 42%); 2 of 3 series of their limit (summed, for a group), else of their own peak',
   '',
-  'Case,Generator,Fuel Type (Cleaned),Area Name,PSSEMaxCap(MW),FuelType,Min,Max,Average,StdDev,p25,p75,Cap factor (%)',
-  'Case 1,ALDER,Coal,AREA_AE,200,Coal,10,10,10,0,10,10,0.05',
-  'Case 1,BIRCH,Coal,AREA_NV,120,Coal,20,20,20,0,20,20,0.16666666666666666',
-  'Case 1,CEDAR,Natural Gas,AREA_AE,80,Gas,30,30,30,0,30,30,0.375',
+  'Case,Generator,Bus ID,Fuel Type (Cleaned),Area Name,PSSEMaxCap(MW),FuelType,Min,Max,Average,StdDev,p25,p75,Cap factor (%)',
+  'Case 1,ALDER,101,Coal,AREA_AE,200,Coal,10,10,10,0,10,10,0.05',
+  'Case 1,BIRCH,102,Coal,AREA_NV,120,Coal,20,20,20,0,20,20,0.16666666666666666',
+  'Case 1,CEDAR,103,Natural Gas,AREA_AE,80,Gas,30,30,30,0,30,30,0.375',
   '',
 ].join('\n');
 
@@ -4221,12 +4221,14 @@ const interfaceTableIn = (data) => ({
 // may act from behind a hidden column.
 
 {
-  // Every list column is one of the three defaults or starts hidden, so a
-  // new list column enters hidden.
+  // Every list column is a named default or starts hidden, so a new list
+  // column enters hidden.
   const wideCols = [
     'Name',
     'GeneratorKey',
     'Bus ID',
+    'Bus Name',
+    'Bus KV',
     'Unit ID',
     'Area Name',
     'Region Name',
@@ -4241,15 +4243,23 @@ const interfaceTableIn = (data) => ({
       [
         `GENERATORLIST${','.repeat(wideCols.length - 1)}`,
         wideCols.join(','),
-        'ALDER,1,101,U1,AREA_AV,North,Gas,ST,0,200,180',
-        'BIRCH,2,102,U1,AREA_NV,Desert,Wind,WT,0,100,90',
+        'ALDER,1,101,SAMPLE_BUS_A,230,U1,AREA_AV,North,Gas,ST,0,200,180',
+        'BIRCH,2,102,SAMPLE_BUS_B,115,U1,AREA_NV,Desert,Wind,WT,0,100,90',
       ].join('\n'),
       'GeneratorList.csv',
     ).rows,
   );
   const wideData = generatorTable(['ALDER', 'BIRCH'], (index) => (index + 1) * 10);
   const wideTab = buildGeneratorTab({ tables: [table(wideData)], list: wideList, areas: null });
-  const DEFAULT_ON = new Set(['Area Name', 'FuelType', 'PSSEMaxCap(MW)']);
+  const DEFAULT_ON = new Set([
+    'Bus ID',
+    'Bus Name',
+    'Bus KV',
+    'Unit ID',
+    'Area Name',
+    'FuelType',
+    'PSSEMaxCap(MW)',
+  ]);
   for (const column of wideTab.columns) {
     if (!column.key.startsWith('list.')) continue;
     assert.equal(
@@ -4261,6 +4271,16 @@ const interfaceTableIn = (data) => ({
   ok(
     'every list column the adapter does not name is defaultHidden — the set is named, not derived',
   );
+
+  const keys = wideTab.columns.map((column) => column.key);
+  const afterName = keys.indexOf('entity') + 1;
+  assert.deepEqual(keys.slice(afterName, afterName + 4), [
+    'list.Bus ID',
+    'list.Bus Name',
+    'list.Bus KV',
+    'list.Unit ID',
+  ]);
+  ok('the bus and unit ids sit right after the generator name');
 
   const identity = (key) => wideTab.columns.find((entry) => entry.key === key);
   assert.equal(identity('entity').defaultHidden, undefined);

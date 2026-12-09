@@ -94,6 +94,13 @@ const DEFAULT_ON_LIST_COLUMNS: ReadonlySet<string> = new Set([
   MAX_CAP_COLUMN,
 ]);
 
+/**
+ * The GeneratorList columns that name a unit in network terms, shown beside
+ * the unit's name rather than in schema order: an analyst matches a unit to
+ * its bus and unit id before reading anything else about it.
+ */
+const IDENTITY_LIST_COLUMNS: readonly string[] = ['Bus ID', 'Bus Name', 'Bus KV', 'Unit ID'];
+
 /** One generator table in scope, as the drawer's caller already has it. */
 export interface GeneratorBrowseTable {
   caseId: string;
@@ -870,17 +877,19 @@ function ungroupedRows(ctx: GeneratorTabCtx): BrowseTab {
     ),
   );
 
+  const identityColumns: BrowseColumn[] = [];
   for (const column of list?.columns ?? []) {
     if (column.name === GENERATOR_LIST.keyColumn) continue;
+    const isIdentity = IDENTITY_LIST_COLUMNS.includes(column.name);
     // A non-category column gets no group control at all (see `isBucketable`):
     // `Long Name` would bucket a fleet into one row per unit.
     const bucketable = isBucketable(column);
-    columns.push({
+    (isIdentity ? identityColumns : columns).push({
       key: `list.${column.name}`,
       label: column.name,
       kind: column.kind === 'int' || column.kind === 'float' ? 'number' : 'text',
       computed: false,
-      defaultHidden: !DEFAULT_ON_LIST_COLUMNS.has(column.name),
+      defaultHidden: !isIdentity && !DEFAULT_ON_LIST_COLUMNS.has(column.name),
       category: bucketable,
       defaultSlicer: column.name === 'FuelType',
       groupable: bucketable && canGroup,
@@ -890,6 +899,10 @@ function ungroupedRows(ctx: GeneratorTabCtx): BrowseTab {
       value: (row) => (joinedRows[row] < 0 ? null : cellValue(column, joinedRows[row])),
     });
   }
+  identityColumns.sort(
+    (a, b) => IDENTITY_LIST_COLUMNS.indexOf(a.label) - IDENTITY_LIST_COLUMNS.indexOf(b.label),
+  );
+  columns.splice(columns.findIndex((column) => column.key === 'entity') + 1, 0, ...identityColumns);
 
   columns.push(
     // "% of range" stats are ratios (whole percent); absolute ones are quantities.
