@@ -279,7 +279,6 @@ export function createBrowseDrawer(
   const chipsContainer = within(root, '#browse-chips');
   const countLine = within(root, '#browse-count');
   const gridMount = within(root, '#browse-grid');
-  const browseScroll = within(root, '.browse-scroll');
 
   const selection = createSelection(undefined, handlers.resolveColor);
   /** Sort and filters per tab, kept across tab switches. */
@@ -1027,7 +1026,6 @@ export function createBrowseDrawer(
   const popovers = createBrowsePopovers({
     root,
     columnsButton,
-    browseScroll,
     viewOf,
     setView,
     activeId: () => activeId,

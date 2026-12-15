@@ -1,10 +1,12 @@
 // src/ui/browse-popovers.ts
 //
 // The filter popover and the column chooser, sharing one lifecycle: one open
-// at a time, dismissed by outside click, Escape, table scroll or resize,
-// written once so neither can miss a trigger. The chooser writes through
-// `setColumnVisible`, so hiding always clears the column's filter; the
-// context and group-by columns are never offered.
+// at a time, dismissed by outside click, Escape or resize, written once so
+// neither can miss a trigger. Never by table scroll: a filter applies as it
+// is typed, and reloading a scrolled table's rows fires `scroll`, so the box
+// would close mid-word. The chooser writes through `setColumnVisible`, so
+// hiding always clears the column's filter; the context and group-by columns
+// are never offered.
 //
 // `activeId`, `activeTab` and the COLUMN are read when a click runs, never
 // captured: a header cell can outlive its tab (the header repaints only when
@@ -24,7 +26,6 @@ import {
 export interface BrowsePopoverDeps {
   readonly root: HTMLElement;
   readonly columnsButton: HTMLButtonElement;
-  readonly browseScroll: HTMLElement;
   readonly viewOf: (tabId: string) => ViewState;
   readonly setView: (tabId: string, next: ViewState) => void;
   readonly activeId: () => string;
@@ -44,7 +45,7 @@ export interface BrowsePopovers {
 }
 
 export function createBrowsePopovers(deps: BrowsePopoverDeps): BrowsePopovers {
-  const { root, columnsButton, browseScroll, viewOf, setView } = deps;
+  const { root, columnsButton, viewOf, setView } = deps;
 
   let activePopoverColumn: string | null = null;
   let activePopoverElement: HTMLElement | null = null;
@@ -72,19 +73,14 @@ export function createBrowsePopovers(deps: BrowsePopoverDeps): BrowsePopovers {
     const escKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closePopover();
     };
-    const onScroll = () => closePopover();
 
     document.addEventListener('click', clickOutside);
     document.addEventListener('keydown', escKey);
-    // Capture: the table scrolls its own body inside this element, and scroll
-    // does not bubble.
-    browseScroll.addEventListener('scroll', onScroll, { capture: true, passive: true });
-    window.addEventListener('resize', onScroll, { passive: true });
+    window.addEventListener('resize', closePopover, { passive: true });
     activePopoverCleanup = () => {
       document.removeEventListener('click', clickOutside);
       document.removeEventListener('keydown', escKey);
-      browseScroll.removeEventListener('scroll', onScroll, { capture: true });
-      window.removeEventListener('resize', onScroll);
+      window.removeEventListener('resize', closePopover);
     };
   }
 

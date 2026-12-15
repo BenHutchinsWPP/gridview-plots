@@ -1391,6 +1391,14 @@ assert.ok(
 );
 console.log('ok - a rebuild of the tabs closes a popover computed from the old ones');
 
+// THE VANISHING BOX: a filter applies as it is typed, and reloading a
+// scrolled table's rows fires `scroll`.
+assert.ok(
+  !/addEventListener\(\s*'scroll'/.test(popovers),
+  'a table scroll never closes a popover, or typing in a scrolled table closes its own filter box',
+);
+console.log('ok - typing a filter in a scrolled table keeps its box open');
+
 // THE DECLINED GROUP-BY: filters are not marked consumed when the build lists
 // units instead (values in tests/test_browse.mjs).
 assert.match(
