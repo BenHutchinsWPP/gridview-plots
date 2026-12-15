@@ -412,6 +412,8 @@ export interface BrowseTab {
   /** Controls that rewrite one row, painted in its cell in place of the
    * text, by column key. */
   readonly rowSwitches?: ReadonlyMap<string, (row: number) => SwitchControl | undefined>;
+  /** Every row is a pin, so the tick column's header unpins the rows shown. */
+  readonly unpinsAll?: true;
 }
 
 /** One switch: a native `<select>`, so a focused, closed one steps its

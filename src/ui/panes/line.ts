@@ -77,6 +77,15 @@ const LIMIT_DASH = [2, 3];
  * as bands. */
 const STACK_FILL_ALPHA = 0.3;
 
+/** The hovered point's dot: black in a white ring, never the line's colour,
+ * which vanishes on a year of daily swings drawn as a solid block of it. */
+const HOVER_DOT: uPlot.Cursor.Points = {
+  size: 12,
+  width: 2,
+  fill: '#000000',
+  stroke: '#ffffff',
+};
+
 const PERCENT_AXIS = Array.from(
   { length: DURATION_POINTS },
   (_, i) => (i / (DURATION_POINTS - 1)) * 100,
@@ -418,7 +427,7 @@ function baseOptions(
     height,
     padding: [8, 12, 0, 0],
     legend: { show: false }, // the Legend PANE carries the colour mapping
-    cursor: { drag: { x: true, y: false }, bind: { dblclick } },
+    cursor: { drag: { x: true, y: false }, bind: { dblclick }, points: HOVER_DOT },
     scales: { x: { time: false } },
     axes: [
       { label: xLabel, values: xValues, splits: xSplits, grid: { stroke: '#e8e8e8' }, size: 34 },

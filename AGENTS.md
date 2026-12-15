@@ -372,6 +372,13 @@ columns. Asserted by `tests/test_hourly_csv.mjs`, `tests/test_browse.mjs`,
   The toolbar's Variable and % are hidden on that tab, so one widget never
   both lists and rewrites. Switched pins land through `replacePins`;
   `setSelection` is bundle restore only. Asserted by `tests/test_browse.mjs`.
+- **The Selected tab's header box deselects the rows shown**, not every
+  pin: a filter on the tab narrows what it takes, as its hover says, so a
+  filter is how an analyst deselects some of many. Asserted by
+  `tests/test_dom_contract.mjs`.
+- **The hover dot is black in a white ring on every line chart**, never the
+  line's colour: a year of daily swings is a solid block of that colour.
+  The tooltip says whose value it is. Asserted by `tests/test_panes.mjs`.
 - **A grouped column is keyed on the column that made its buckets**, never on
   a key the ungrouped tab uses for something else. A grouped build consumes
   each filter over the ungrouped rows, so a bucket column under `entity`

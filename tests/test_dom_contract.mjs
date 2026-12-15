@@ -597,6 +597,27 @@ assert.ok(/\.browse-cell-muted\s*\{/.test(css), '.browse-cell-muted is styled');
 }
 console.log('ok - a muted Selected cell is styled and applied');
 
+// The Selected tab's header box unpins the rows its filters show, and only
+// that tab has one: on a kind tab the rows are not the pins.
+{
+  const table = read('src/ui/browse-table.ts');
+  const change =
+    table.match(/untickAll\.addEventListener\('change', \(\) => \{[\s\S]*?\n  \}\);/)?.[0] ?? '';
+  assert.ok(
+    change.includes('if (!shownTab?.unpinsAll || !shownOrder) return;') &&
+      change.includes('for (const row of shownOrder) host.selection.unpin(') &&
+      change.includes('selectionChanged();'),
+    'the header box unpins the shown rows in one selection change',
+  );
+  assert.ok(table.includes('untickAll.hidden = !tab.unpinsAll;'));
+  assert.equal(
+    read('src/ui/browse-drawer.ts').split('unpinsAll: true').length - 1,
+    1,
+    'only the Selected tab offers it',
+  );
+}
+console.log('ok - the Selected header box deselects the series shown');
+
 // A row's actions are buttons in a column of their own: a press neither starts
 // a range nor previews, the column is not copied, and a notice on the notes
 // line clears on OK, a tab change and a rebuild.

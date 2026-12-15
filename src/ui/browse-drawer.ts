@@ -838,6 +838,7 @@ export function createBrowseDrawer(
       notes,
       switches: switches(refs),
       rowSwitches: rowSwitches(refs),
+      unpinsAll: true,
     };
   }
 

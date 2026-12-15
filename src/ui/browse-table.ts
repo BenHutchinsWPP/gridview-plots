@@ -172,6 +172,35 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
     return `${selection.isPinned(id)}|${selection.colorOf(id) ?? ''}|${selection.previewed()?.id === id}|${host.notDrawn.has(id)}`;
   };
 
+  /** The tick column's header box on a tab of pins: ticked while it lists
+   * any, and unticking it unpins the rows shown, so a filter narrows what it
+   * takes. One element, kept across header rebuilds and marked in place. */
+  const untickAll = document.createElement('input');
+  untickAll.type = 'checkbox';
+  untickAll.className = 'browse-untick-all';
+  untickAll.hidden = true;
+  // Neither a range start nor a column press.
+  for (const type of ['mousedown', 'click', 'dblclick', 'keydown'] as const) {
+    untickAll.addEventListener(type, (event) => event.stopPropagation());
+  }
+  untickAll.addEventListener('change', () => {
+    if (!shownTab?.unpinsAll || !shownOrder) return;
+    for (const row of shownOrder) host.selection.unpin(shownTab.rows[row].id);
+    selectionChanged();
+  });
+
+  function markUntickAll(tab: BrowseTab, shown: number): void {
+    untickAll.hidden = !tab.unpinsAll;
+    untickAll.checked = shown > 0;
+    untickAll.disabled = shown === 0;
+    untickAll.title =
+      shown === 0 || shown === tab.rows.length
+        ? 'Deselect all series'
+        : `Deselect the ${shown.toLocaleString()} series shown; the filters hide ` +
+          `${(tab.rows.length - shown).toLocaleString()} more, which stay selected`;
+    untickAll.setAttribute('aria-label', untickAll.title);
+  }
+
   const grid = new Tabulator(mount, {
     height: '100%',
     // Columns fit their data and the table fills the drawer, so a table
@@ -199,6 +228,7 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
       resizable: false,
       frozen: true,
       clipboard: false,
+      titleFormatter: () => tickCell(null),
       formatter: (cell: CellComponent) => tickCell((cell.getData() as GridRow)._ref),
     } as unknown as boolean,
     rowFormatter: (row) => {
@@ -270,7 +300,9 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
     if (key !== undefined) widths.set(key, column.getWidth());
   });
 
-  function tickCell(ref: BrowseRowRef): HTMLElement {
+  /** A row's tick and swatch; `null` is the header's cell. */
+  function tickCell(ref: BrowseRowRef | null): HTMLElement {
+    if (!ref) return untickAll;
     const { selection } = host;
     const wrap = document.createElement('span');
     wrap.className = 'browse-tick';
@@ -593,6 +625,7 @@ export function createBrowseTable(host: BrowseTableHost): BrowseTable {
       markHeader(view);
     }
     writeCount(tab, view, order);
+    markUntickAll(tab, order.length);
     if (!rebuilt && tab === shownTab && sameOrder(shownOrder, order)) {
       restyle();
       // No row was removed, so there is nothing to put back; kept, a later

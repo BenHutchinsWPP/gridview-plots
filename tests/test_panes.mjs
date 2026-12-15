@@ -783,4 +783,17 @@ check('an X-Y pair counts a skipping leap year as 8,760', () => {
   assert.equal(mixed.pane.figure().capture.realHours, 8760, 'a pair has only the hours both have');
 });
 
+check('the hovered hour is a black dot in a white ring, never the line colour', () => {
+  for (const type of ['time', 'duration', 'stacked']) {
+    plots.length = 0;
+    const { line, years } = skippingLine('SAMPLE_HOVER', 2036, 1);
+    const pane = createPane(0, paneElements(), { rerender() {}, datesChange() {} }, REAL, type);
+    pane.render(frameOf([line], { spanOf: () => years }));
+    const { points } = plots[plots.length - 1].options.cursor;
+    assert.equal(points.fill, '#000000', type);
+    assert.equal(points.stroke, '#ffffff', type);
+    assert.ok(points.size - 2 * points.width >= 8, `${type}: the black core is at least 8px`);
+  }
+});
+
 console.log(`\n${passed} checks passed`);
