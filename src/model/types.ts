@@ -3,6 +3,7 @@
 // Model types no kind owns. A type moves here only when a second kind needs
 // it; promoting one early spreads one kind's vocabulary to all.
 
+import type { YearSpan } from './calendar';
 import type { DateSet } from './date-range';
 
 /** Hour filters over the calendar; `null` means no constraint, a fast path
@@ -14,6 +15,16 @@ export interface Filters {
   readonly daysOfWeek: Set<number> | null; // 0-6, 0 = Monday .. 6 = Sunday
   readonly seasons: Set<string> | null; // 'Winter' | 'Spring' | 'Summer' | 'Fall'
   readonly tou: Set<string> | null; // e.g. 'OnPeak' | 'OffPeak' -- read from file data, never derived
+}
+
+/** The hours a Condition keeps, resolved. */
+export interface HourCondition {
+  readonly id: string; // its Calculation
+  readonly name: string;
+  readonly testedOn: string; // "Base 2030"; every Case and year it reads
+  readonly span: YearSpan;
+  readonly keep: Uint8Array; // span.numYears slots, 1 = true
+  readonly refusal?: string; // then `keep` is all 0
 }
 
 /** 'grid' shows the 2x2 layout; 1-4 focuses a pane (keys `1`-`4`, `Esc` back).
