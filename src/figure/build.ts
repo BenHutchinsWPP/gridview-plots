@@ -95,6 +95,13 @@ export interface FigureLimit {
 /** One box's five numbers and fences, as the pane computed them. */
 export type FigureQuantiles = Readonly<Omit<Quantiles, 'degenerate'>>;
 
+/** A violin's curve: density at evenly spaced values from `min` to `max`. */
+export interface FigureDensity {
+  readonly min: number;
+  readonly max: number;
+  readonly values: readonly number[];
+}
+
 /** A box pane as drawn: its categories left to right, each box by the
  * capture line it summarises. */
 export interface FigureBoxes {
@@ -102,12 +109,16 @@ export interface FigureBoxes {
   readonly dimension: string;
   /** The pane's values box: each box's numbers written beside it. */
   readonly values: boolean;
+  /** The pane's violin box: each box drawn as its density curve, which
+   * `density` then carries (null where there is no curve to draw). */
+  readonly violin?: boolean;
   readonly groups: readonly {
     readonly label: string;
     readonly boxes: readonly {
       /** Index into `FigureCapture.lines`. */
       readonly line: number;
       readonly quantiles: FigureQuantiles;
+      readonly density?: FigureDensity | null;
     }[];
   }[];
 }

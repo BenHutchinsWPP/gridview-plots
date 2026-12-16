@@ -82,7 +82,7 @@ function controlElements(el: PaneElements): Record<PaneControl, (HTMLElement | n
     limits: [el.limits.parentElement],
     dates: [el.follow.parentElement, el.overview.parentElement],
     overlay: [el.overlayYears.parentElement],
-    box: [el.boxDim.parentElement, el.boxValues.parentElement],
+    box: [el.boxDim.parentElement, el.boxValues.parentElement, el.violin.parentElement],
     percentiles: [el.durationMarks.parentElement, el.durationValues.parentElement],
     xy: [el.xySwap, el.xyFit.parentElement],
     xyColour: [el.xyColour.parentElement],

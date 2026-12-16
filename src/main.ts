@@ -780,6 +780,7 @@ const saveRestore = createSaveRestore({
     boxDims: query.boxDims,
     intervals: charts.intervals(),
     overlayYears: charts.overlayYears(),
+    violins: charts.violins(),
     xyColours: charts.xyColours(),
     drawerHeight: browseDrawer.heightPx(),
     inventory: inventory.snapshot(),
@@ -837,6 +838,7 @@ function restoreView(
   if (loaded.layout) charts.setLayout(loaded.layout as SlotType[]);
   charts.setIntervals(loaded.intervals);
   charts.setOverlayYears(loaded.overlayYears);
+  charts.setViolins(loaded.violins);
   charts.setXyColours(loaded.xyColours);
   // A bundle with no box cut starts every pane by Case, as does a name this
   // build does not know.

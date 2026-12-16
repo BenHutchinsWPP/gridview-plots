@@ -231,6 +231,18 @@ function frameOf(over = {}) {
   ok('boxes are cut only when asked, once per dimension');
 }
 
+{
+  const { frame } = frameOf();
+  const plain = frame.charts.boxes(0);
+  assert.ok(plain.every((group) => group.boxes.every((box) => !('density' in box))));
+  const violin = frame.charts.boxes(0, true);
+  assert.notEqual(violin, plain, 'a violin asks for its own cut');
+  assert.ok(violin.some((group) => group.boxes.some((box) => 'density' in box)));
+  assert.equal(frame.charts.boxes(1, true), violin, 'another violin pane shares it');
+  assert.equal(frame.charts.boxes(1), violin, 'a pane that wants none reads the same cut');
+  ok('a density is cut only for a violin pane, and shared by panes on one dimension');
+}
+
 // ------------------------------------------------- charts and status facts
 {
   const { frame } = frameOf({ hasCases: false });

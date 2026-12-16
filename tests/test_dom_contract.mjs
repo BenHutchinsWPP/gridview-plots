@@ -273,6 +273,26 @@ assert.deepEqual(
   assert.ok(!/<option[^>]* selected/.test(headers[0]), 'the layout, not the markup, picks a type');
   console.log('ok - the four pane headers are identical but for the pane number');
 
+  // The violin tick sits in every header, labelled, titled, and shown with
+  // the box group: pane.ts lists it beside the box dimension and values.
+  assert.match(
+    headers[0],
+    /<label class="pane-control" style="display: none;" title="[^"]+"><input type="checkbox" data-el="violin-check-N" \/> violin<\/label>/,
+    'each header has a hidden violin tick with a hover title',
+  );
+  assert.ok(
+    headers[0].indexOf('box-values-check-N') < headers[0].indexOf('violin-check-N') &&
+      headers[0].indexOf('violin-check-N') < headers[0].indexOf('duration-marks-check-N'),
+    'beside the box values tick',
+  );
+  assert.match(
+    read('src/ui/panes/pane.ts'),
+    /box: \[el\.boxDim\.parentElement, el\.boxValues\.parentElement, el\.violin\.parentElement\]/,
+    'shown exactly when the box group is',
+  );
+  assert.match(read('src/ui/charts.ts'), /VIOLIN_CHECK_HOOKS\[i\]/, 'charts.ts resolves it');
+  console.log('ok - each pane header carries the violin tick with the box group');
+
   // A header icon has no words, so its name is its aria-label and its tooltip.
   const icons = [...headers[0].matchAll(/<button[^>]*>\s*<svg[\s\S]*?<\/button>/g)].map(
     (m) => m[0],

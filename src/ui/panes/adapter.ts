@@ -70,6 +70,8 @@ export interface PaneElements {
   readonly overlayYears: HTMLInputElement;
   readonly boxDim: HTMLSelectElement;
   readonly boxValues: HTMLInputElement;
+  /** A box pane's violin: each box drawn as its density outline. */
+  readonly violin: HTMLInputElement;
   /** A duration pane's percentile dots, and their values beside them. */
   readonly durationMarks: HTMLInputElement;
   readonly durationValues: HTMLInputElement;

@@ -7,9 +7,13 @@
 /** One recorded 2D context call. */
 export function contextStub() {
   const calls = [];
+  const shapes = [];
+  let path = [];
   const noop = () => {};
   return {
     calls,
+    /** Each path the context filled or stroked, its points as drawn. */
+    shapes,
     font: '',
     fillStyle: '',
     strokeStyle: '',
@@ -24,16 +28,30 @@ export function contextStub() {
     scale: noop,
     translate: noop,
     rotate: noop,
-    clearRect: noop,
+    clearRect() {
+      shapes.length = 0;
+    },
     rect: noop,
     clip: noop,
-    beginPath: noop,
+    beginPath() {
+      path = [];
+    },
     closePath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    stroke: noop,
-    fill: noop,
+    moveTo(x, y) {
+      path.push([x, y]);
+    },
+    lineTo(x, y) {
+      path.push([x, y]);
+    },
+    arc(x, y) {
+      calls.push({ op: 'arc', x, y });
+    },
+    stroke() {
+      shapes.push({ op: 'stroke', points: [...path], alpha: this.globalAlpha });
+    },
+    fill() {
+      shapes.push({ op: 'fill', points: [...path], alpha: this.globalAlpha });
+    },
     fillRect(x, y, w, h) {
       calls.push({ op: 'fillRect', x, y, w, h, fill: this.fillStyle });
     },
@@ -257,6 +275,7 @@ export function paneElements() {
     overlayYears: check(false),
     boxDim,
     boxValues: check(false),
+    violin: check(false),
     durationMarks: check(true),
     durationValues: check(false),
     xySwap: new FakeElement('button'),

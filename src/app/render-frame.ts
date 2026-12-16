@@ -205,12 +205,19 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
   if (capped) notes.unshift(capped);
 
   // Each pane's boxes, cut once per distinct dimension and only when asked.
-  const cut = new Map<BoxDim, BoxGroup[]>();
-  const boxesOn = (dim: BoxDim): BoxGroup[] => {
-    let groups = cut.get(dim);
-    if (!groups)
-      cut.set(dim, (groups = computeBoxes(series, dim, input.spanOfCase, input.boxScratch)));
-    return groups;
+  // A cut made with densities serves a pane that wants none; a cut without
+  // them is made again for a violin.
+  const cut = new Map<BoxDim, { groups: BoxGroup[]; density: boolean }>();
+  const boxesOn = (dim: BoxDim, density: boolean): BoxGroup[] => {
+    let held = cut.get(dim);
+    if (!held || (density && !held.density)) {
+      held = {
+        groups: computeBoxes(series, dim, input.spanOfCase, input.boxScratch, density),
+        density,
+      };
+      cut.set(dim, held);
+    }
+    return held.groups;
   };
   // Resolved once and only when a pane asks: a year overview, or a time pane
   // that does not follow the dates.
@@ -222,7 +229,7 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
     boxDims: query.boxDims,
     limits: input.limitLines(series),
     series,
-    boxes: (pane) => boxesOn(query.boxDims[pane]),
+    boxes: (pane, density = false) => boxesOn(query.boxDims[pane], density),
     refusal: capped ?? undefined,
     hasCases: input.hasCases,
     dates: query.filters.dates,

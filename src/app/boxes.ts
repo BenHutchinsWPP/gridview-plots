@@ -20,7 +20,8 @@ import {
   YEARLESS,
   type YearSpan,
 } from '../model/calendar';
-import { quantiles, type Quantiles } from '../tables/area/kernels';
+import { density } from '../series/density';
+import { quantiles } from '../tables/area/kernels';
 import type { BoxDim } from '../tables/area/types';
 import type { BoxGroup, CaseSeries } from '../ui/charts';
 
@@ -57,24 +58,43 @@ const BOX_DIMS: Partial<
  * is gathered. Allocating inside this loop is how a cheap interaction gets
  * multiplied for no reason. It is asked once, for the longest drawn line, so
  * a multi-year line never gathers past its end.
+ *
+ * `withDensity` adds each box's density curve, read from the same gathered
+ * values; an unticked violin never asks, so it pays for none.
  */
 export function computeBoxes(
   series: readonly CaseSeries[],
   dim: BoxDim,
   spanOf: (caseId: string) => YearSpan,
   scratchOf: (hours: number) => Float32Array,
+  withDensity = false,
 ): BoxGroup[] {
   const drawable = series.filter((entry) => entry.values !== null);
   if (drawable.length === 0) return [];
 
   const partition = BOX_DIMS[dim];
   if (dim !== 'year' && !partition) {
-    return drawable.map((entry) => ({
-      label: entry.name,
-      boxes: [
-        { color: entry.color, name: entry.name, unit: entry.unit, quantiles: entry.quantiles },
-      ],
-    }));
+    // The series' own values, gathered whole: `entry.quantiles` was cut from
+    // them elsewhere, so a violin has to read them again.
+    let gathered: Float32Array | null = null;
+    return drawable.map((entry) => {
+      const box: BoxGroup['boxes'][number] = {
+        color: entry.color,
+        name: entry.name,
+        unit: entry.unit,
+        quantiles: entry.quantiles,
+      };
+      if (withDensity && entry.values && entry.quantiles.n > 0) {
+        gathered ??= scratchOf(Math.max(...drawable.map((line) => line.values?.length ?? 0)));
+        let n = 0;
+        for (let hour = 0; hour < entry.values.length; hour++) {
+          const value = entry.values[hour];
+          if (!Number.isNaN(value)) gathered[n++] = value;
+        }
+        box.density = density(gathered, n);
+      }
+      return { label: entry.name, boxes: [box] };
+    });
   }
 
   // One calendar per span, built on first use: two cases of the same years
@@ -121,7 +141,7 @@ export function computeBoxes(
 
   const groups: BoxGroup[] = [];
   for (const category of categories) {
-    const boxes: { color: string; name: string; unit: string; quantiles: Quantiles }[] = [];
+    const boxes: BoxGroup['boxes'] = [];
     for (const entry of drawable) {
       const values = entry.values;
       if (!values) continue;
@@ -147,11 +167,15 @@ export function computeBoxes(
         scratch[n++] = value;
       }
       if (n > 0) {
+        const spread = quantiles(scratch, n);
         boxes.push({
           color: entry.color,
           name: entry.name,
           unit: entry.unit,
-          quantiles: quantiles(scratch, n),
+          quantiles: spread,
+          // After `quantiles`, which sorted the buffer: its first n are the
+          // box's values, in order.
+          ...(withDensity ? { density: density(scratch, n) } : {}),
         });
       }
     }

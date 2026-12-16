@@ -258,6 +258,8 @@ export interface RestoredBundle {
   intervals?: readonly SavedInterval[];
   /** Each chart pane's "overlay years", as saved; checked by the caller. */
   overlayYears?: readonly boolean[];
+  /** Each chart pane's box "violin", as saved; checked by the caller. */
+  violins?: readonly boolean[];
   /** Each chart pane's X-Y "colour on", as saved; checked by the caller. */
   xyColours?: readonly string[];
   /** The drawer's dragged height; undefined when saved on a detent. */
@@ -400,6 +402,7 @@ export function restoreBundle(
     boxDims: manifest.boxDims,
     intervals: manifest.intervals,
     overlayYears: manifest.overlayYears,
+    violins: manifest.violins,
     xyColours: manifest.xyColours,
     drawerHeight: manifest.drawerHeight,
     generatorGroups,

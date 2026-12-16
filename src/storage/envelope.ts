@@ -114,6 +114,9 @@ export interface ManifestV3 {
   /** Each chart pane's "overlay years", by pane. Absent in older bundles,
    * whose time panes draw their years end to end. */
   overlayYears?: readonly boolean[];
+  /** Each chart pane's box "violin", by pane. Absent in older bundles,
+   * whose box panes draw boxes. */
+  violins?: readonly boolean[];
   /** Each chart pane's X-Y "colour on", by pane. Absent in older bundles,
    * whose X-Y panes colour nothing. */
   xyColours?: readonly string[];
@@ -264,6 +267,8 @@ export interface BundleContents extends Partial<SessionReference> {
   readonly intervals?: readonly SavedInterval[];
   /** Each chart pane's "overlay years". */
   readonly overlayYears?: readonly boolean[];
+  /** Each chart pane's box "violin". */
+  readonly violins?: readonly boolean[];
   /** Each chart pane's X-Y "colour on". */
   readonly xyColours?: readonly string[];
   /** The drawer's dragged height in pixels; null when it sits on a detent. */
@@ -300,6 +305,7 @@ export function buildManifest(
     boxDims = [],
     intervals = [],
     overlayYears = [],
+    violins = [],
     xyColours = [],
     drawerHeight = null,
     inventory,
@@ -392,6 +398,9 @@ export function buildManifest(
   }
   if (overlayYears.length > 0) {
     manifest.overlayYears = overlayYears;
+  }
+  if (violins.length > 0) {
+    manifest.violins = violins;
   }
   if (xyColours.some((by) => by !== 'none')) {
     manifest.xyColours = xyColours;

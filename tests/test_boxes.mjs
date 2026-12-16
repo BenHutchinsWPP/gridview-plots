@@ -11,6 +11,7 @@ import './test_loader.mjs';
 
 const { YEAR_SLOT_HOURS: H } = await import('../src/model/calendar.ts');
 const { computeBoxes } = await import('../src/app/boxes.ts');
+const densityModule = await import('../src/series/density.ts');
 const { BOX_DIMS } = await import('../src/tables/area/types.ts');
 
 let passed = 0;
@@ -143,5 +144,60 @@ check("'year' is a box dimension a bundle may name", () => {
   assert.ok(BOX_DIMS.includes('year'));
   assert.ok(!BOX_DIMS.includes('week'), 'an unknown name is not one, so a pane starts by Case');
 });
+
+/** Two curves equal to float noise: the box gathers its values sorted, the
+ * oracle in series order, and the bins add up in another order. */
+function sameCurve(actual, expected, label) {
+  assert.equal(actual.values.length, expected.values.length, label);
+  const peak = Math.max(...expected.values);
+  actual.values.forEach((v, i) => assert.ok(Math.abs(v - expected.values[i]) < 1e-9 * peak, label));
+}
+
+check('no density is computed unless asked', () => {
+  const groups = computeBoxes([three], 'month', spanOf, scratchLog().scratchOf);
+  assert.ok(groups.every((group) => group.boxes.every((box) => !('density' in box))));
+  const byCase = computeBoxes([three], 'case', spanOf, scratchLog().scratchOf);
+  assert.ok(byCase.every((group) => group.boxes.every((box) => !('density' in box))));
+});
+
+check('a box asked for its density carries the curve of its own values', () => {
+  const { density } = densityModule;
+  const plain = computeBoxes([three], 'month', spanOf, scratchLog().scratchOf);
+  const asked = computeBoxes([three], 'month', spanOf, scratchLog().scratchOf, true);
+  assert.deepEqual(
+    asked.map((g) => g.boxes.map((b) => b.quantiles)),
+    plain.map((g) => g.boxes.map((b) => b.quantiles)),
+    'the boxes are the same with or without the curve',
+  );
+  // January pools three years of `base(y) + h % 24`, 24 hours of each day.
+  const january = asked[0].boxes[0];
+  const kept = [];
+  for (let y = 0; y < 3; y++) {
+    for (let h = 0; h < 744; h++) kept.push(1000 * y + (h % 24));
+  }
+  const alone = density(Float32Array.from(kept), kept.length);
+  assert.equal(january.density.min, january.quantiles.min);
+  assert.equal(january.density.max, january.quantiles.max);
+  sameCurve(january.density, alone, 'January');
+});
+
+check(
+  'the case cut reads the series’ own kept values, not the sorted scratch of another box',
+  () => {
+    const { density } = densityModule;
+    const a = line('SAMPLE_CASE1', () => 0);
+    const b = line('SAMPLE_CASEM', (y) => 500 * y, '#ff7f0e');
+    a.values[3] = Number.NaN;
+    for (const entry of [a, b]) {
+      entry.quantiles = { n: entry.values.filter((v) => !Number.isNaN(v)).length };
+    }
+    const groups = computeBoxes([a, b], 'case', spanOf, scratchLog().scratchOf, true);
+    for (const [i, entry] of [a, b].entries()) {
+      const kept = Float32Array.from(entry.values.filter((v) => !Number.isNaN(v)));
+      const expected = density(kept, kept.length);
+      sameCurve(groups[i].boxes[0].density, expected, entry.name);
+    }
+  },
+);
 
 console.log(`\n${passed} checks passed`);

@@ -111,6 +111,16 @@ export function polygon(points: readonly (readonly [number, number])[], fill: st
   return `<path d="${d}Z" fill="${fill}" stroke="none"/>`;
 }
 
+/** A closed shape through `points`, filled and outlined, as one path. */
+export function outlinedPolygon(
+  points: readonly (readonly [number, number])[],
+  fill: string,
+  stroke: StrokeStyle,
+): string {
+  const d = points.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${pt(x)} ${pt(y)}`).join('');
+  return `<path d="${d}Z" fill="${fill}" ${strokeAttrs(stroke)} stroke-linejoin="round"/>`;
+}
+
 /**
  * `color` at `alpha` over the white page, as an opaque colour. A figure's
  * background is always white, so this looks as a translucent fill does, and

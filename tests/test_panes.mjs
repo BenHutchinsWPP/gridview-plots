@@ -231,6 +231,7 @@ check('(e) the header shows exactly the controls the type names', () => {
     elements.overlayYears.parentElement,
     elements.boxDim.parentElement,
     elements.boxValues.parentElement,
+    elements.violin.parentElement,
     elements.durationMarks.parentElement,
     elements.durationValues.parentElement,
     elements.intervalBy.parentElement,
@@ -794,6 +795,152 @@ check('the hovered hour is a black dot in a white ring, never the line colour', 
     assert.equal(points.stroke, '#ffffff', type);
     assert.ok(points.size - 2 * points.width >= 8, `${type}: the black core is at least 8px`);
   }
+});
+
+// ------------------------------------------------------------------ violin
+
+/** A box pane over two lines whose curves differ: a narrow peak and a flat
+ * one, as `boxes(pane, density)` would hand them. */
+function violinPane(ticked) {
+  const asked = [];
+  const elements = paneElements();
+  elements.violin.checked = ticked;
+  const pane = createPane(0, elements, { rerender() {}, datesChange() {} }, REAL, 'box');
+  const lines = [spanLine('SAMPLE_CASE1', 1), spanLine('SAMPLE_CASEB', 1, '#ff7f0e')];
+  const curves = [
+    { min: 1, max: 24, values: Float64Array.from({ length: 96 }, (_, i) => (i === 48 ? 9 : 1)) },
+    { min: 1, max: 24, values: Float64Array.from({ length: 96 }, () => 0.05) },
+  ];
+  const frame = frameOf(lines, {
+    boxes: (index, density) => {
+      asked.push(density);
+      return [
+        {
+          label: 'Jan',
+          boxes: lines.map((line, i) => ({
+            color: line.color,
+            name: line.name,
+            unit: line.unit,
+            quantiles: { ...line.quantiles, outliers: 5 },
+            ...(density ? { density: curves[i] } : {}),
+          })),
+        },
+      ];
+    },
+  });
+  const canvas = elements.body.children[1].children[0];
+  return { pane, elements, frame, asked, context: canvas.getContext() };
+}
+
+const outlinesOf = (context) =>
+  context.shapes.filter((shape) => shape.op === 'fill' && shape.points.length > 90);
+
+check('a violin pane asks for densities only when ticked, and repaints at once on a tick', () => {
+  const off = violinPane(false);
+  off.pane.render(off.frame);
+  assert.deepEqual(off.asked, [false], 'unticked: no density asked');
+  assert.equal(off.context.calls.filter((call) => call.op === 'arc').length, 4, 'dots as ever');
+  assert.equal(outlinesOf(off.context).length, 0, 'and no outline drawn');
+  off.elements.violin.checked = true;
+  off.elements.violin.fire('change');
+  assert.deepEqual(off.asked, [false, true], 'ticking repaints with densities, no rerender');
+  assert.equal(outlinesOf(off.context).length, 2, 'ticked: one outline per box');
+  off.elements.violin.checked = false;
+  off.elements.violin.fire('change');
+  assert.equal(outlinesOf(off.context).length, 0, 'unticking draws boxes again');
+  assert.equal(off.context.calls.filter((call) => call.op === 'arc').length, 8, 'dots are back');
+});
+
+check(
+  'every violin is as wide as its slot allows, outlier dots are dropped, labels clear the edge',
+  () => {
+    const { pane, elements, frame, context } = violinPane(true);
+    elements.boxValues.checked = true;
+    pane.render(frame);
+    const outlines = outlinesOf(context);
+    assert.equal(outlines.length, 2, 'one outline per box');
+    const widths = outlines.map(({ points }) => {
+      const xs = points.map(([x]) => x);
+      return Math.max(...xs) - Math.min(...xs);
+    });
+    assert.ok(Math.abs(widths[0] - widths[1]) < 1e-6, `widest points ${widths}`);
+    const [a, b] = outlines.map(({ points }) => points.map(([x]) => x));
+    assert.ok(Math.max(...a) < Math.min(...b), 'neighbours in a slot do not overlap');
+    assert.equal(context.calls.filter((call) => call.op === 'arc').length, 0, 'no outlier dots');
+    const labels = context.calls.filter(
+      (call) => call.op === 'fillText' && /^\d/.test(call.text) && call.x > Math.min(...a),
+    );
+    const at = [...new Set(labels.map((call) => Math.round(call.x * 100) / 100))].sort(
+      (x, y) => x - y,
+    );
+    assert.equal(at.length, 2, `labels are written beside each violin: ${at}`);
+    assert.ok(at[0] > Math.max(...a) && at[1] > Math.max(...b), 'each clears its own violin edge');
+  },
+);
+
+check('hovering one violin dims its neighbours, never the numbers or the category', () => {
+  const { pane, elements, frame, context } = violinPane(true);
+  elements.boxValues.checked = true;
+  const write = context.fillText;
+  const alphas = [];
+  context.fillText = function (...args) {
+    alphas.push(this.globalAlpha);
+    return write.apply(this, args);
+  };
+  pane.render(frame);
+  const [first] = outlinesOf(context);
+  const xs = first.points.map(([x]) => x);
+  alphas.length = 0;
+  elements.body.children[1].children[0].fire('mousemove', {
+    offsetX: (Math.min(...xs) + Math.max(...xs)) / 2,
+    offsetY: 60,
+  });
+  const alphasDrawn = outlinesOf(context).map((shape) => shape.alpha);
+  assert.ok(alphasDrawn[0] > alphasDrawn[1], `the neighbour dims: ${alphasDrawn}`);
+  assert.ok(alphas.length > 0 && alphas.every((alpha) => alpha === 1), `text at ${alphas}`);
+});
+
+check('a constant draws one flat line across its violin width', () => {
+  const { pane, frame, context } = violinPane(true);
+  const boxes = frame.input.boxes;
+  frame.input.boxes = (...args) =>
+    boxes(...args).map((g) => ({ ...g, boxes: g.boxes.map((b) => ({ ...b, density: null })) }));
+  pane.render(frame);
+  assert.equal(outlinesOf(context).length, 0);
+  const flat = context.shapes.filter(
+    ({ op, points }) =>
+      op === 'stroke' &&
+      points.length === 2 &&
+      points[0][1] === points[1][1] &&
+      Math.abs(points[1][0] - points[0][0]) > 20 &&
+      Math.abs(points[1][0] - points[0][0]) < 100,
+  );
+  assert.equal(flat.length, 2, 'one per box');
+});
+
+check('the Figure capture carries the violin tick and each curve only when ticked', () => {
+  const on = violinPane(true);
+  on.pane.render(on.frame);
+  const captured = on.pane.figure().capture.boxes;
+  assert.equal(captured.violin, true);
+  assert.equal(captured.groups[0].boxes[0].density.values.length, 96);
+  assert.equal(captured.groups[0].boxes[0].density.min, 1);
+  const off = violinPane(false);
+  off.pane.render(off.frame);
+  assert.equal(off.pane.figure().capture.boxes.violin, false);
+  assert.ok(!('density' in off.pane.figure().capture.boxes.groups[0].boxes[0]));
+});
+
+check('the box control group is the three controls, shown together', () => {
+  const { pane, elements, frame } = violinPane(false);
+  pane.showControls(frame);
+  for (const control of [elements.boxDim, elements.boxValues, elements.violin]) {
+    assert.equal(control.parentElement.style.display, '');
+  }
+  assert.equal(elements.violin.parentElement.style.display, '');
+  pane.setType('time');
+  pane.showControls(frame);
+  assert.equal(elements.violin.parentElement.style.display, 'none');
 });
 
 console.log(`\n${passed} checks passed`);

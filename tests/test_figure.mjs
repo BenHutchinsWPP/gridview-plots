@@ -963,6 +963,7 @@ function boxFigure(over = {}) {
     boxes: {
       dimension: 'month',
       values: over.values ?? false,
+      ...(over.violin === undefined ? {} : { violin: over.violin }),
       groups: over.groups ?? [
         {
           label: 'Jan',
@@ -1053,6 +1054,103 @@ ok('a box figure writes each box’s values only when the pane’s values box is
   // Jan's first box: max, p75, median, p25, min, then its two whiskers.
   assert.deepEqual(ticked.slice(0, 7), ['140', '110', '100', '90', '60', '120', '80']);
   assert.ok(ticked.includes('300') && ticked.includes('320'), 'every box');
+});
+
+/** A symmetric curve over [lo, hi] peaking at `at` of the way along. */
+const curve = (lo, hi, spread) => ({
+  min: lo,
+  max: hi,
+  values: Array.from({ length: 96 }, (_, i) => Math.exp(-(((i - 47.5) / spread) ** 2))),
+});
+
+ok('a violin figure draws each curve as one path, in the line colour, with no clipPath', () => {
+  const groups = [
+    {
+      label: 'Jan',
+      boxes: [
+        { line: 0, quantiles: quantiles(100, 12), density: curve(60, 140, 20) },
+        { line: 1, quantiles: quantiles(300), density: curve(260, 340, 60) },
+      ],
+    },
+    { label: 'Feb', boxes: [{ line: 0, quantiles: quantiles(120), density: null }] },
+  ];
+  const figure = boxFigure({ violin: true, groups });
+  assert.match(figure.caption, /^Violin plot of Interface Power Flow by month for NORTH_PATH/);
+  assert.ok(!/clipPath/.test(figure.svg));
+  const outlines = [
+    ...figure.svg.matchAll(/<path d="(M[^"]*Z)" fill="(#[0-9a-f]{6})" stroke="(#[0-9a-f]{6})"/g),
+  ];
+  assert.equal(outlines.length, 2, 'one path per box with a curve');
+  assert.deepEqual(
+    outlines.map((m) => m[3]),
+    ['#1f77b4', '#ff7f0e'],
+  );
+  // Every violin's widest point is the same width, whatever its spread.
+  const widths = outlines.map((m) => {
+    const xs = [...m[1].matchAll(/[ML]([\d.-]+) /g)].map((n) => Number(n[1]));
+    return Math.max(...xs) - Math.min(...xs);
+  });
+  assert.ok(Math.abs(widths[0] - widths[1]) < 0.05, `widths ${widths}`);
+  assert.ok(!figure.svg.includes('<circle'), 'no outlier dots');
+  const counts = [
+    ...figure.svg.matchAll(/<text [^>]*font-size="6.5" [^>]*text-anchor="middle"[^>]*>([^<]*)</g),
+  ];
+  assert.equal(counts.length, 0, 'and no outlier counts');
+  assert.deepEqual(
+    footnotes(figure).filter((note) => /Width shows/.test(note)),
+    [
+      'Width shows how often values occur; each violin is scaled to the same greatest width. ' +
+        'The inner box spans p25 to p75, with the median across.',
+    ],
+  );
+  assert.ok(
+    !footnotes(figure).some((note) => /whisker/.test(note)),
+    'the whisker note is replaced',
+  );
+  assert.ok(
+    figure.texts.some((entry) => entry.id.startsWith('footnote[')),
+    'through say',
+  );
+  // Unticked is the box figure it was.
+  const plain = boxFigure({
+    groups: groups.map((g) => ({ ...g, boxes: g.boxes.map(({ density, ...b }) => b) })),
+  });
+  assert.equal(boxFigure({ violin: false, groups }).svg, plain.svg);
+  // Feb is a constant: one flat line as wide as a violin, nothing over it.
+  const flat = boxFigure({ violin: true, groups: [groups[1]] });
+  const drawnIn = (svg, color) =>
+    [...svg.matchAll(/<line x1="([\d.]+)"[^>]*x2="([\d.]+)"[^>]*stroke="(#[0-9a-f]{6})"/g)]
+      .filter((m) => m[3] === color)
+      .map((m) => Number(m[2]) - Number(m[1]));
+  const flats = drawnIn(flat.svg, '#1f77b4');
+  assert.equal(flats.length, 1, `one line: ${flats}`);
+  assert.ok(flats[0] > 10, `as wide as a violin: ${flats[0]}`);
+  assert.equal(drawnIn(flat.svg, '#ffffff').length, 0, 'no median cut through it');
+  assert.match(plain.caption, /^Box plot of/);
+});
+
+ok('a violin figure writes its values only when ticked, clear of the violin', () => {
+  const groups = [
+    { label: 'Jan', boxes: [{ line: 0, quantiles: quantiles(100), density: curve(60, 140, 20) }] },
+  ];
+  const labels = (figure) =>
+    [
+      ...figure.svg.matchAll(
+        /<text (?![^>]*text-anchor)[^>]*font-size="6.5"[^>]*>([^<]*)<\/text>/g,
+      ),
+    ].map((m) => m[0]);
+  assert.equal(labels(boxFigure({ violin: true, groups })).length, 0, 'unticked: no numbers');
+  const ticked = boxFigure({ violin: true, values: true, groups });
+  assert.deepEqual(
+    labels(ticked).map((tag) => tag.replace(/<[^>]*>/g, '')),
+    ['140', '110', '100', '90', '60'],
+  );
+  // The violin's right edge is the largest x on its outline.
+  const outline = /<path d="(M[^"]*Z)" fill="#[0-9a-f]{6}" stroke/.exec(ticked.svg)[1];
+  const edge = Math.max(...[...outline.matchAll(/[ML]([\d.-]+) /g)].map((m) => Number(m[1])));
+  for (const tag of labels(ticked)) {
+    assert.ok(Number(/ x="([\d.]+)"/.exec(tag)[1]) > edge, tag);
+  }
 });
 
 ok('a box figure has one legend row per box colour, placed like the line legend', () => {

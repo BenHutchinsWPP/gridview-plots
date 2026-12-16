@@ -292,7 +292,9 @@ The Contents inventory's session-input keys (`limits (shared)`,
 replaces a session row only when the bundle carried that input and it was
 adopted, so the strip never names a file whose content was not taken up.
 A manifest's `overlayYears`, one boolean per pane, is wire format: a bundle
-without it restores every pane unticked. So is `xyColours`, one X-Y
+without it restores every pane unticked. So is `violins`, one box "violin"
+tick per pane, written as `overlayYears` is, with no change to the bundle
+version. So is `xyColours`, one X-Y
 "colour on" per pane (`XY_COLOUR_BY`, or `series:` and the line's row id,
 else its full label):
 a value this build does not know colours nothing. Asserted by
@@ -437,6 +439,17 @@ columns. Asserted by `tests/test_hourly_csv.mjs`, `tests/test_browse.mjs`,
   counts each year's hours out of the drawn years' real hours. Asserted by
   `tests/test_palette.mjs`, `tests/test_time_span.mjs` and
   `tests/test_figure.mjs`.
+- **A violin's curve stops at the data's real minimum and maximum, by
+  reflection.** `density` in `src/series/density.ts` folds the kernel mass
+  that would pass either end back in, so no value that did not occur is
+  drawn and a column sitting at a limit does not sag there. It bins the
+  values once and reads the bins, never every value at every grid point.
+  **Every violin's widest point is one width**, pane and Figure alike: it
+  shows shape, and the hover's `n` gives the count. A density is cut only
+  for a ticked pane (`boxes(pane, density)`), so an unticked pane pays for
+  none. Asserted by `tests/test_density.mjs` (against a direct reflected
+  sum), `tests/test_boxes.mjs`, `tests/test_render_frame.mjs`,
+  `tests/test_panes.mjs` and `tests/test_figure.mjs`.
 - **The SVG is the one drawing path**, written for Word: presentation
   attributes only, text on an explicit baseline, data cropped by the builder
   rather than `clipPath`, Aptos first. Asserted by `tests/test_figure.mjs`.

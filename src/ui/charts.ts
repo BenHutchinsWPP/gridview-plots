@@ -11,6 +11,7 @@
 
 import 'uplot/dist/uPlot.min.css';
 import type { Quantiles, Stats } from '../kernels';
+import type { Density } from '../series/density';
 import type { SeriesSpec } from '../series/model';
 import type { SeriesFacets } from '../series/label';
 import { within } from './dom';
@@ -110,7 +111,14 @@ export interface DrawnLimit {
 
 export interface BoxGroup {
   label: string;
-  boxes: { color: string; name: string; unit: string; quantiles: Quantiles }[];
+  /** `density` only when the cut was asked for it (a ticked violin). */
+  boxes: {
+    color: string;
+    name: string;
+    unit: string;
+    quantiles: Quantiles;
+    density?: Density | null;
+  }[];
 }
 
 export interface ChartsInput {
@@ -120,8 +128,9 @@ export interface ChartsInput {
   series: CaseSeries[];
   /** A pane's boxes, cut on that pane's dimension when a box pane asks: a
    * cut is a pass over every line, and a render per animation frame (a date
-   * drag) must not pay it for panes that draw none. */
-  boxes(pane: number): readonly BoxGroup[];
+   * drag) must not pay it for panes that draw none. Each box carries its
+   * density curve only when `density` is asked. */
+  boxes(pane: number, density?: boolean): readonly BoxGroup[];
   /** The selection cannot be drawn at all; every pane says so. */
   refusal?: string;
   /**
@@ -166,6 +175,10 @@ export interface Charts {
   overlayYears(): boolean[];
   /** Put back saved "overlay years"; a pane with none saved is unticked. */
   setOverlayYears(saved: readonly boolean[] | undefined): void;
+  /** Each pane's box "violin", by pane, for a bundle. */
+  violins(): boolean[];
+  /** Put back saved "violin"; a pane with none saved is unticked. */
+  setViolins(saved: readonly boolean[] | undefined): void;
   /** Each pane's X-Y "colour on", by pane, for a bundle. */
   xyColours(): string[];
   /** Put back saved "colour on"; a value this build does not know, or a
@@ -283,6 +296,12 @@ const BOX_VALUES_CHECK_HOOKS = [
   '[data-el="box-values-check-3"]',
   '[data-el="box-values-check-4"]',
 ];
+const VIOLIN_CHECK_HOOKS = [
+  '[data-el="violin-check-1"]',
+  '[data-el="violin-check-2"]',
+  '[data-el="violin-check-3"]',
+  '[data-el="violin-check-4"]',
+];
 const XY_SWAP_HOOKS = [
   '[data-el="xy-swap-1"]',
   '[data-el="xy-swap-2"]',
@@ -379,6 +398,7 @@ export function createCharts(
     overlayYears: within<HTMLInputElement>(root, OVERLAY_YEARS_CHECK_HOOKS[i]),
     boxDim: within<HTMLSelectElement>(root, BOX_DIM_SELECT_HOOKS[i]),
     boxValues: within<HTMLInputElement>(root, BOX_VALUES_CHECK_HOOKS[i]),
+    violin: within<HTMLInputElement>(root, VIOLIN_CHECK_HOOKS[i]),
     durationMarks: within<HTMLInputElement>(root, DURATION_MARKS_CHECK_HOOKS[i]),
     durationValues: within<HTMLInputElement>(root, DURATION_VALUES_CHECK_HOOKS[i]),
     xySwap: within<HTMLButtonElement>(root, XY_SWAP_HOOKS[i]),
@@ -520,6 +540,15 @@ export function createCharts(
     setOverlayYears(saved) {
       paneElements.forEach((elements, i) => {
         elements.overlayYears.checked = saved?.[i] === true;
+      });
+      if (lastInput) rebuild(lastInput);
+    },
+    violins() {
+      return paneElements.map((elements) => elements.violin.checked);
+    },
+    setViolins(saved) {
+      paneElements.forEach((elements, i) => {
+        elements.violin.checked = saved?.[i] === true;
       });
       if (lastInput) rebuild(lastInput);
     },

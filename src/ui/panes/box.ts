@@ -7,6 +7,7 @@
 
 import { niceScale } from '../../figure/build';
 import { scaleOf, scalesOf } from '../../series/scales';
+import type { Density } from '../../series/density';
 import type { BoxGroup, ChartsInput, Quantiles } from '../charts';
 import { clip, emptyPaneText, formatNumber } from '../chart-format';
 import { placeAxisTag } from '../chart-axis';
@@ -30,17 +31,81 @@ interface BoxGeometry {
   plotHeight: number;
 }
 
+/** The widest a violin is drawn, in pixels. */
+const VIOLIN_MAX_WIDTH = 64;
+
+/**
+ * One violin: the density outline mirrored about `centre`, every violin's
+ * widest point `width` (it shows shape, not hour count), with a slim p25-p75
+ * box, the median and the whisker line inside. No density curve (one value,
+ * or all equal) is a flat line at the value.
+ */
+function drawViolin(
+  context: CanvasRenderingContext2D,
+  box: { color: string; quantiles: Quantiles; density?: Density | null },
+  centre: number,
+  width: number,
+  fillAlpha: number,
+  strokeAlpha: number,
+  y: (value: number) => number,
+): void {
+  const q = box.quantiles;
+  const curve = box.density;
+  const half = width / 2;
+  if (curve) {
+    const peak = Math.max(...curve.values);
+    const last = curve.values.length - 1;
+    const at = (i: number) => curve.min + ((curve.max - curve.min) * i) / last;
+    context.beginPath();
+    for (let i = 0; i <= last; i++) {
+      const x = centre + (half * curve.values[i]) / peak;
+      if (i === 0) context.moveTo(x, y(at(i)));
+      else context.lineTo(x, y(at(i)));
+    }
+    for (let i = last; i >= 0; i--) {
+      context.lineTo(centre - (half * curve.values[i]) / peak, y(at(i)));
+    }
+    context.closePath();
+    context.globalAlpha = fillAlpha;
+    context.fill();
+    context.globalAlpha = strokeAlpha;
+    context.stroke();
+  } else {
+    context.globalAlpha = strokeAlpha;
+    context.beginPath();
+    context.moveTo(centre - half, y(q.median));
+    context.lineTo(centre + half, y(q.median));
+    context.stroke();
+    return;
+  }
+  const inner = Math.max(1, Math.min(6, width / 5)) / 2;
+  context.globalAlpha = strokeAlpha;
+  context.beginPath();
+  context.moveTo(centre, y(q.upperWhisker));
+  context.lineTo(centre, y(q.lowerWhisker));
+  context.stroke();
+  context.globalAlpha = Math.min(1, fillAlpha + 0.4);
+  context.fillRect(centre - inner, y(q.p75), inner * 2, Math.max(1, y(q.p25) - y(q.p75)));
+  context.globalAlpha = strokeAlpha;
+  context.beginPath();
+  context.moveTo(centre - inner * 1.6, y(q.median));
+  context.lineTo(centre + inner * 1.6, y(q.median));
+  context.stroke();
+}
+
 export function createBoxAdapter(host: PaneHost): PaneAdapter {
   const { canvas, tip, tags } = host;
-  const { boxDim, boxValues } = host.controls;
+  const { boxDim, boxValues, violin } = host.controls;
   let frame: PaneFrame | null = null;
   let geometry: BoxGeometry | null = null;
   let hits: BoxHit[] = [];
   let hovered = -1;
 
-  boxValues.addEventListener('change', () => {
-    if (frame) draw(frame.input);
-  });
+  for (const check of [boxValues, violin]) {
+    check.addEventListener('change', () => {
+      if (frame) draw(frame.input);
+    });
+  }
 
   function showTip(hit: BoxHit, pointerX: number): void {
     const head = document.createElement('div');
@@ -119,7 +184,7 @@ export function createBoxAdapter(host: PaneHost): PaneAdapter {
     context.clearRect(0, 0, width, height);
 
     const groups: BoxGroup[] = input
-      .boxes(host.index)
+      .boxes(host.index, violin.checked)
       .filter((group) => group.boxes.some((box) => box.quantiles.n > 0));
     if (groups.length === 0) {
       geometry = null;
@@ -222,7 +287,11 @@ export function createBoxAdapter(host: PaneHost): PaneAdapter {
     const slot = plotWidth / groups.length;
     groups.forEach((group, groupIndex) => {
       const drawn = group.boxes.filter((box) => box.quantiles.n > 0);
-      const boxWidth = Math.max(2, Math.min(24, (slot * 0.7) / Math.max(1, drawn.length)));
+      // A violin is its own widest point, so it may be wider than a box; the
+      // 0.9 and the gap keep neighbours in a slot from touching.
+      const boxWidth = violin.checked
+        ? Math.max(2, Math.min(VIOLIN_MAX_WIDTH, (slot * 0.9) / Math.max(1, drawn.length) - 2))
+        : Math.max(2, Math.min(24, (slot * 0.7) / Math.max(1, drawn.length)));
       drawn.forEach((box, boxIndex) => {
         const centre =
           marginLeft +
@@ -247,38 +316,43 @@ export function createBoxAdapter(host: PaneHost): PaneAdapter {
         context.strokeStyle = box.color;
         context.fillStyle = box.color;
         context.lineWidth = isHovered ? 2 : 1;
-        context.globalAlpha = fillAlpha;
-        context.fillRect(
-          centre - boxWidth / 2,
-          y(q.p75, scaleOf(box.unit)),
-          boxWidth,
-          y(q.p25, scaleOf(box.unit)) - y(q.p75, scaleOf(box.unit)),
-        );
-        context.globalAlpha = strokeAlpha;
-        context.strokeRect(
-          centre - boxWidth / 2,
-          y(q.p75, scaleOf(box.unit)),
-          boxWidth,
-          y(q.p25, scaleOf(box.unit)) - y(q.p75, scaleOf(box.unit)),
-        );
+        if (violin.checked) {
+          drawViolin(context, box, centre, boxWidth, fillAlpha, strokeAlpha, (value) =>
+            y(value, scaleOf(box.unit)),
+          );
+        } else {
+          context.globalAlpha = fillAlpha;
+          context.fillRect(
+            centre - boxWidth / 2,
+            y(q.p75, scaleOf(box.unit)),
+            boxWidth,
+            y(q.p25, scaleOf(box.unit)) - y(q.p75, scaleOf(box.unit)),
+          );
+          context.globalAlpha = strokeAlpha;
+          context.strokeRect(
+            centre - boxWidth / 2,
+            y(q.p75, scaleOf(box.unit)),
+            boxWidth,
+            y(q.p25, scaleOf(box.unit)) - y(q.p75, scaleOf(box.unit)),
+          );
 
-        context.beginPath();
-        context.moveTo(centre - boxWidth / 2, y(q.median, scaleOf(box.unit)));
-        context.lineTo(centre + boxWidth / 2, y(q.median, scaleOf(box.unit)));
-        context.moveTo(centre, y(q.p75, scaleOf(box.unit)));
-        context.lineTo(centre, y(q.upperWhisker, scaleOf(box.unit)));
-        context.moveTo(centre, y(q.p25, scaleOf(box.unit)));
-        context.lineTo(centre, y(q.lowerWhisker, scaleOf(box.unit)));
-        context.moveTo(centre - boxWidth / 4, y(q.upperWhisker, scaleOf(box.unit)));
-        context.lineTo(centre + boxWidth / 4, y(q.upperWhisker, scaleOf(box.unit)));
-        context.moveTo(centre - boxWidth / 4, y(q.lowerWhisker, scaleOf(box.unit)));
-        context.lineTo(centre + boxWidth / 4, y(q.lowerWhisker, scaleOf(box.unit)));
-        context.stroke();
-
+          context.beginPath();
+          context.moveTo(centre - boxWidth / 2, y(q.median, scaleOf(box.unit)));
+          context.lineTo(centre + boxWidth / 2, y(q.median, scaleOf(box.unit)));
+          context.moveTo(centre, y(q.p75, scaleOf(box.unit)));
+          context.lineTo(centre, y(q.upperWhisker, scaleOf(box.unit)));
+          context.moveTo(centre, y(q.p25, scaleOf(box.unit)));
+          context.lineTo(centre, y(q.lowerWhisker, scaleOf(box.unit)));
+          context.moveTo(centre - boxWidth / 4, y(q.upperWhisker, scaleOf(box.unit)));
+          context.lineTo(centre + boxWidth / 4, y(q.upperWhisker, scaleOf(box.unit)));
+          context.moveTo(centre - boxWidth / 4, y(q.lowerWhisker, scaleOf(box.unit)));
+          context.lineTo(centre + boxWidth / 4, y(q.lowerWhisker, scaleOf(box.unit)));
+          context.stroke();
+        }
         context.globalAlpha = 1;
         context.lineWidth = 1;
 
-        if (q.outliers > 0) {
+        if (q.outliers > 0 && !violin.checked) {
           context.globalAlpha = dimmed ? 0.2 : 0.6;
           context.beginPath();
           context.arc(centre, y(q.max, scaleOf(box.unit)), 1.5, 0, Math.PI * 2);
@@ -426,11 +500,28 @@ export function createBoxAdapter(host: PaneHost): PaneAdapter {
               ? ''
               : dimensionLabel(),
             values: boxValues.checked,
-            groups: input.boxes(host.index).map((group) => ({
+            violin: violin.checked,
+            groups: input.boxes(host.index, violin.checked).map((group) => ({
               label: group.label,
               boxes: group.boxes.flatMap((box) => {
                 const line = ordered.findIndex((s) => s.name === box.name && s.color === box.color);
-                return line < 0 ? [] : [{ line, quantiles: { ...box.quantiles } }];
+                if (line < 0) return [];
+                const curve = violin.checked ? box.density : undefined;
+                return [
+                  {
+                    line,
+                    quantiles: { ...box.quantiles },
+                    ...(curve === undefined
+                      ? {}
+                      : {
+                          density: curve && {
+                            min: curve.min,
+                            max: curve.max,
+                            values: Array.from(curve.values),
+                          },
+                        }),
+                  },
+                ];
               }),
             })),
           },

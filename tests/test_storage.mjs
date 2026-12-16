@@ -1157,6 +1157,38 @@ check('each pane’s "overlay years" round-trips, and an older bundle carries no
 });
 
 check(
+  'each pane’s box "violin" round-trips, written as overlayYears is, with no version bump',
+  () => {
+    // `violins`, one boolean per pane, is wire format: renaming it unticks
+    // every saved violin.
+    const violins = [false, false, true, false];
+    const { manifest, cubes } = buildManifest([studyCase()], { violins });
+    const wire = JSON.parse(JSON.stringify(manifest));
+    assert.deepEqual(wire.violins, violins);
+    assert.equal(wire.version, 4, 'the bundle version is unchanged');
+    assert.deepEqual(restoreBundle(wire, toCaseBlocks(wire, cubes)).violins, violins);
+    const none = buildManifest([studyCase()], { violins: [false, false, false, false] }).manifest;
+    assert.deepEqual(
+      none.violins,
+      [false, false, false, false],
+      'all false is written, as overlayYears',
+    );
+    const { wire: older, bundle } = roundTrip([studyCase()], GROUPINGS_CSV);
+    assert.ok(!('violins' in older), 'no field is written when none is given');
+    assert.equal(bundle.violins, undefined, 'and the restore leaves every pane unticked');
+    const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+    assert.match(main, /violins: charts\.violins\(\)/, 'a save writes them');
+    assert.match(main, /charts\.setViolins\(loaded\.violins\)/, 'a restore adopts them');
+    const charts = readFileSync(new URL('../src/ui/charts.ts', import.meta.url), 'utf8');
+    assert.match(
+      charts,
+      /\.violin\.checked = saved\?\.\[i\] === true;/,
+      'a pane with none saved, or anything but true, is unticked',
+    );
+  },
+);
+
+check(
   'each pane’s X-Y "colour on" round-trips, and a bundle colouring nothing carries none',
   () => {
     // `xyColours`, one string per pane, is wire format, its values too
