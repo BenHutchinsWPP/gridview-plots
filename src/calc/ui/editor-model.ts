@@ -606,7 +606,7 @@ function hoursText(
 function divisors(tree: ExprNode, out: ExprNode[] = []): ExprNode[] {
   if ('n' in tree || 'x' in tree) return out;
   if ('fn' in tree) tree.args.forEach((arg) => divisors(arg, out));
-  else if (tree.op === 'neg') divisors(tree.a, out);
+  else if (tree.op === 'neg' || tree.op === 'not') divisors(tree.a, out);
   else if (tree.op === '?') {
     divisors(tree.if, out);
     divisors(tree.then, out);

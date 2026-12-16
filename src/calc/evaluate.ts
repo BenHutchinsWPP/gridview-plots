@@ -61,6 +61,13 @@ function compile(node: ExprNode, columns: readonly ArrayLike<number>[]): Hourly 
     const a = compile(node.a, columns);
     return (hour) => -a(hour);
   }
+  if (node.op === 'not') {
+    const a = compile(node.a, columns);
+    return (hour) => {
+      const p = a(hour);
+      return Number.isFinite(p) ? (p === 0 ? 1 : 0) : NaN;
+    };
+  }
   if (node.op === '?') {
     const test = compile(node.if, columns);
     const yes = compile(node.then, columns);
@@ -74,6 +81,24 @@ function compile(node: ExprNode, columns: readonly ArrayLike<number>[]): Hourly 
   const a = compile(node.a, columns);
   const b = compile(node.b, columns);
   switch (node.op) {
+    // The right side runs only when the left does not settle the answer, so a
+    // division by zero there is not counted in an hour that never reached it.
+    case 'and':
+      return (hour) => {
+        const p = a(hour);
+        if (!Number.isFinite(p)) return NaN;
+        if (p === 0) return 0;
+        const q = b(hour);
+        return Number.isFinite(q) ? (q !== 0 ? 1 : 0) : NaN;
+      };
+    case 'or':
+      return (hour) => {
+        const p = a(hour);
+        if (!Number.isFinite(p)) return NaN;
+        if (p !== 0) return 1;
+        const q = b(hour);
+        return Number.isFinite(q) ? (q !== 0 ? 1 : 0) : NaN;
+      };
     case '+':
       return (hour) => a(hour) + b(hour);
     case '-':

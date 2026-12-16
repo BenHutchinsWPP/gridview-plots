@@ -728,6 +728,365 @@ ok('no source line runs a string as code', () => {
   assert.ok(/\beval\s*\(/.test('eval(x)') && !/\beval\s*\(/.test('retrieval(x)'));
 });
 
+// ------------------------------------------------------- and, or, not
+
+/** A tree built by hand, never through the parser. */
+const X = (x) => ({ x });
+const N = (n) => ({ n });
+const B = (op, a, b) => ({ op, a, b });
+const NOT = (a) => ({ op: 'not', a });
+
+ok('and, or, not: precedence read by hand, loosest first', () => {
+  const cases = [
+    ['x1 or x2 and x3', B('or', X(1), B('and', X(2), X(3)))],
+    ['x1 and x2 or x3', B('or', B('and', X(1), X(2)), X(3))],
+    ['not x1 > 5', NOT(B('>', X(1), N(5)))],
+    ['not x1 and x2', B('and', NOT(X(1)), X(2))],
+    ['x1 and not x2', B('and', X(1), NOT(X(2)))],
+    ['x1 or not x2 and x3', B('or', X(1), B('and', NOT(X(2)), X(3)))],
+    ['not not x1 > 5', NOT(NOT(B('>', X(1), N(5))))],
+    ['x1 or x2 or x3', B('or', B('or', X(1), X(2)), X(3))],
+    ['x1 and x2 and x3', B('and', B('and', X(1), X(2)), X(3))],
+    [
+      'x1 + 1 > 2 and x2 * 2 < 3',
+      B('and', B('>', B('+', X(1), N(1)), N(2)), B('<', B('*', X(2), N(2)), N(3))),
+    ],
+    ['(x1 or x2) and x3', B('and', B('or', X(1), X(2)), X(3))],
+    ['not (x1 and x2)', NOT(B('and', X(1), X(2)))],
+    [
+      'x1 > x2 and x3 ? 1 : 0',
+      { op: '?', if: B('and', B('>', X(1), X(2)), X(3)), then: N(1), else: N(0) },
+    ],
+    ['x1 > (not x2)', B('>', X(1), NOT(X(2)))],
+    ['-(not x1)', { op: 'neg', a: NOT(X(1)) }],
+    ['max(x1 or x2, not x3)', { fn: 'max', args: [B('or', X(1), X(2)), NOT(X(3))] }],
+    ['X1 AND x2 Or Not x3', B('or', B('and', X(1), X(2)), NOT(X(3)))],
+    ['x1 And x2', B('and', X(1), X(2))],
+  ];
+  for (const [text, want] of cases) assert.deepEqual(tree(text), want, text);
+});
+
+ok('and, or, not print lower case with only the parentheses precedence needs', () => {
+  const same = [
+    'x1 or x2 and x3',
+    '(x1 or x2) and x3',
+    'x1 and x2 or x3',
+    'x1 and (x2 or x3)',
+    'x1 or (x2 or x3)',
+    'x1 and (x2 and x3)',
+    'not x1 > 5',
+    'not (x1 and x2)',
+    'not not x1',
+    'x1 and not x2',
+    '(not x1) > 2',
+    'x1 > (not x2)',
+    '-(not x1)',
+    '(not x1) ^ 2',
+    '2 ^ (not x1)',
+    'x1 and x2 ? 1 : 0',
+    'x1 > 5 and x2 > 3 ? 1 : 0',
+    '(x1 > 5 ? 1 : 0) and x2',
+  ];
+  for (const text of same) assert.equal(printFormula(tree(text)), text, text);
+  assert.equal(printFormula(tree('X1 AND NOT x2 OR x3')), 'x1 and not x2 or x3');
+  assert.equal(printFormula(tree('((x1 and x2))')), 'x1 and x2');
+});
+
+/** A seeded random tree over every operator. */
+function genTree(rand, depth) {
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  if (depth <= 0 || rand() < 0.15)
+    return rand() < 0.5 ? X(1 + Math.floor(rand() * 4)) : N(pick([0, 1, 2.5, 7]));
+  const kind = pick([
+    'bin',
+    'bin',
+    'bin',
+    'cmp',
+    'cmp',
+    'logic',
+    'logic',
+    'logic',
+    'not',
+    'not',
+    'neg',
+    'if',
+    'fn',
+  ]);
+  const sub = () => genTree(rand, depth - 1);
+  switch (kind) {
+    case 'bin':
+      return B(pick(['+', '-', '*', '/', '^']), sub(), sub());
+    case 'cmp':
+      return B(pick(['<', '<=', '>', '>=', '==', '!=']), sub(), sub());
+    case 'logic':
+      return B(pick(['and', 'or']), sub(), sub());
+    case 'not':
+      return NOT(sub());
+    case 'neg':
+      return { op: 'neg', a: sub() };
+    case 'if':
+      return { op: '?', if: sub(), then: sub(), else: sub() };
+    default:
+      return rand() < 0.4
+        ? { fn: 'abs', args: [sub()] }
+        : { fn: pick(['min', 'max']), args: [sub(), sub()] };
+  }
+}
+
+/** Print adds nothing the tree lacks: left-associative chains re-nest the same way. */
+ok('print then parse returns the same tree over 4000 seeded trees', () => {
+  const rand = rng(20261216);
+  let withLogic = 0;
+  for (let k = 0; k < 4000; k++) {
+    const t = genTree(rand, 1 + (k % 6));
+    const text = printFormula(t);
+    const back = parseFormula(text, 12);
+    assert.deepEqual(back.problems, [], text);
+    // A comparison under a comparison, or a bare number's sign, is not
+    // something the printer can say without parentheses; the generator may
+    // produce it, and then the printed text still has to say the same tree.
+    assert.deepEqual(back.tree, t, text);
+    assert.equal(printFormula(back.tree), text);
+    if (/\b(and|or|not)\b/.test(text)) withLogic++;
+  }
+  assert.ok(withLogic > 2000, `${withLogic} trees held a word operator`);
+});
+
+ok('&&, || and ! are not read; the error names the word and sits on the symbol', () => {
+  const cases = [
+    ['x1 && x2', 'Write and, not &&.', 3, 5],
+    ['x1 || x2', 'Write or, not ||.', 3, 5],
+    ['!x1', 'Write not, not !.', 0, 1],
+    ['x1 > 0 & x2 > 0', 'Write and, not &.', 7, 8],
+    ['x1 | x2', 'Write or, not |.', 3, 4],
+    ['x1 > 0 && !x2', 'Write and, not &&.', 7, 9],
+  ];
+  for (const [text, message, start, end] of cases) {
+    const got = parseFormula(text, 2);
+    assert.equal(got.tree, null, text);
+    assert.deepEqual(got.problems, [{ start, end, message }], text);
+  }
+  assert.deepEqual(tree('x1 != x2'), B('!=', X(1), X(2)), '!= is still a comparison');
+});
+
+ok('ambiguous and missing and/or/not say what to write', () => {
+  const cases = [
+    [
+      '-not x1',
+      'not cannot follow an operator or a minus here; put it in parentheses, as (not x1).',
+      1,
+      4,
+    ],
+    [
+      'x1 > not x2',
+      'not cannot follow an operator or a minus here; put it in parentheses, as (not x1).',
+      5,
+      8,
+    ],
+    [
+      'x1 + not x2',
+      'not cannot follow an operator or a minus here; put it in parentheses, as (not x1).',
+      5,
+      8,
+    ],
+    [
+      'x1 ^ not x2',
+      'not cannot follow an operator or a minus here; put it in parentheses, as (not x1).',
+      5,
+      8,
+    ],
+    ['x1 and', 'and needs a value after it.', 3, 6],
+    ['x1 OR', 'OR needs a value after it.', 3, 5],
+    ['not', 'not needs a value after it.', 0, 3],
+    ['and x1', 'and needs a value before it.', 0, 3],
+    ['x1 and or x2', 'and needs a value after it.', 3, 6],
+    ['(x1 and) or x2', 'and needs a value after it.', 4, 7],
+    ['x1 not x2', 'not goes before a value; write x1 and not x2, not x1 not x2.', 3, 6],
+  ];
+  for (const [text, message, start, end] of cases) {
+    const got = parseFormula(text, 2);
+    assert.equal(got.tree, null, text);
+    assert.deepEqual(got.problems, [{ start, end, message }], text);
+  }
+});
+
+ok('and, or, not nest and chain under the depth and node limits, never throwing', () => {
+  const nots = 'not '.repeat(100) + 'x1';
+  const deep = parseFormula(nots, 1);
+  assert.equal(deep.tree, null);
+  assert.equal(deep.problems[0].message, 'The formula nests too deep.');
+  assert.ok(parseFormula('not '.repeat(30) + 'x1', 1).tree);
+  // A left-leaning chain parses without recursion but is a deep tree.
+  const chain = parseFormula(Array.from({ length: 100 }, () => 'x1').join(' and '), 1);
+  assert.equal(chain.tree, null);
+  assert.equal(chain.problems[0].message, 'The formula nests too deep.');
+  const ok60 = parseFormula(Array.from({ length: 60 }, () => 'x1').join(' or '), 1);
+  assert.ok(ok60.tree);
+  assert.deepEqual(readSavedFormula({ v: 1, tree: ok60.tree }), { tree: ok60.tree });
+});
+
+ok('tree walkers handle and, or, not: names, renumber, limits', () => {
+  const t = tree('x1 > 2 and not (x3 or x2 < 1)');
+  assert.deepEqual(formulaNames(t), [1, 2, 3]);
+  const moved = renumberFormula(t, (x) => x + 10);
+  assert.deepEqual(formulaNames(moved), [11, 12, 13]);
+  assert.equal(printFormula(moved), 'x11 > 2 and not (x13 or x12 < 1)');
+  assert.equal(expr.treeLimitProblem(t), undefined);
+  let nested = X(1);
+  for (let k = 0; k < 64; k++) nested = NOT(nested);
+  assert.equal(expr.treeLimitProblem(nested), 'The formula nests too deep.');
+  assert.equal(expr.treeLimitProblem(nested.a), undefined);
+});
+
+ok('saved reader: and, or, not read with exact keys and nothing else', () => {
+  const read = (tree) => readSavedFormula({ v: 1, tree });
+  for (const t of [
+    B('and', X(1), X(2)),
+    B('or', X(1), N(0)),
+    NOT(X(1)),
+    NOT(B('or', X(1), NOT(X(2)))),
+  ]) {
+    assert.deepEqual(read(t), { tree: t });
+  }
+  const bad = [
+    { op: 'and', a: X(1) },
+    { op: 'or', b: X(1) },
+    { op: 'and', a: X(1), b: X(2), c: X(3) },
+    { op: 'or', a: X(1), b: X(2), extra: 1 },
+    { op: 'not', a: X(1), b: X(2) },
+    { op: 'not' },
+    { op: 'not', b: X(1) },
+    { op: 'not', a: 'x' },
+    { op: 'and', a: X(1), b: null },
+    { op: 'xor', a: X(1), b: X(2) },
+  ];
+  for (const t of bad) {
+    const got = read(t);
+    assert.ok('problem' in got, JSON.stringify(t));
+  }
+  assert.match(read({ op: 'xor', a: X(1), b: X(2) }).problem, /xor/);
+  // Depth: 65 nested nots refuse, 64 read.
+  let deep = X(1);
+  for (let k = 0; k < 64; k++) deep = NOT(deep);
+  assert.equal(read(deep).problem, 'The formula nests too deep.');
+  assert.ok('tree' in read(deep.a));
+  // Nodes: a wide and-chain past 2000 nodes refuses.
+  let wide = X(1);
+  for (let k = 0; k < 1100; k++) wide = B('or', X(1), wide);
+  assert.ok('problem' in read(wide));
+  // The fresh tree shares nothing with the input.
+  const input = B('and', X(1), NOT(X(2)));
+  const out = read(input).tree;
+  assert.notEqual(out, input);
+  assert.notEqual(out.b, input.b);
+});
+
+const T = true;
+const F = false;
+
+ok('and, or, not truth tables, results 1 or 0, any non-zero true', () => {
+  const values = [0, 1, -2, 0.5];
+  const truth = (v) => v !== 0;
+  for (const p of values) {
+    for (const q of values) {
+      assert.deepEqual(
+        evaluateHour(tree('x1 and x2'), [p, q]),
+        { value: truth(p) && truth(q) ? 1 : 0 },
+        `${p} and ${q}`,
+      );
+      assert.deepEqual(
+        evaluateHour(tree('x1 or x2'), [p, q]),
+        { value: truth(p) || truth(q) ? 1 : 0 },
+        `${p} or ${q}`,
+      );
+    }
+    assert.deepEqual(evaluateHour(tree('not x1'), [p]), { value: truth(p) ? 0 : 1 }, `not ${p}`);
+  }
+  assert.deepEqual(evaluateHour(tree('not not x1'), [7]), { value: 1 });
+  assert.deepEqual(evaluateHour(tree('not x1 > 5'), [3]), { value: 1 });
+  assert.deepEqual(evaluateHour(tree('not x1 > 5'), [9]), { value: 0 });
+  assert.deepEqual(evaluateHour(tree('x1 > 5 and x2 < 3'), [9, 1]), { value: 1 });
+  assert.deepEqual(evaluateHour(tree('x1 > 5 or x2 < 3'), [1, 9]), { value: 0 });
+  assert.deepEqual(evaluateHour(tree('x1 > 5 and x2 > 3 ? 10 : 20'), [9, 4]), { value: 10 });
+  void T;
+  void F;
+});
+
+ok('a blank operand is blank whatever the other side of and/or says', () => {
+  assert.deepEqual(evaluateHour(tree('x1 or x2'), [1, NaN]), { blank: { kind: 'operand', x: 2 } });
+  assert.deepEqual(evaluateHour(tree('x1 and x2'), [0, NaN]), { blank: { kind: 'operand', x: 2 } });
+  assert.deepEqual(evaluateHour(tree('not x1'), [NaN]), { blank: { kind: 'operand', x: 1 } });
+});
+
+ok('and/or stop at the side that settles them, so the skipped side counts no divide', () => {
+  const guard = tree('x2 != 0 and x1 / x2 > 5');
+  assert.deepEqual(evaluateHour(guard, [10, 0]), { value: 0 });
+  assert.deepEqual(evaluateHour(guard, [10, 1]), { value: 1 });
+  assert.deepEqual(evaluateHour(guard, [10, 4]), { value: 0 });
+  const either = tree('x2 == 0 or x1 / x2 > 5');
+  assert.deepEqual(evaluateHour(either, [10, 0]), { value: 1 });
+  assert.deepEqual(evaluateHour(either, [10, 1]), { value: 1 });
+  // Reached, the right side counts.
+  assert.deepEqual(evaluateHour(tree('x2 == 0 and x1 / x2 > 5'), [10, 0]), {
+    blank: { kind: 'divide' },
+  });
+  assert.deepEqual(evaluateHour(tree('x2 != 0 or x1 / x2 > 5'), [10, 0]), {
+    blank: { kind: 'divide' },
+  });
+  // A non-finite reached side is blank, as ? : is.
+  assert.deepEqual(evaluateHour(tree('x1 and x2 ^ 2000'), [1, 10]), {
+    blank: { kind: 'nonFinite' },
+  });
+  assert.deepEqual(evaluateHour(tree('x1 or x2 ^ 2000'), [0, 10]), {
+    blank: { kind: 'nonFinite' },
+  });
+  assert.deepEqual(evaluateHour(tree('not x2 ^ 2000'), [0, 10]), { blank: { kind: 'nonFinite' } });
+  assert.deepEqual(evaluateHour(tree('x1 and x2 ^ 2000'), [0, 10]), { value: 0 });
+  assert.deepEqual(evaluateHour(tree('x1 or x2 ^ 2000'), [1, 10]), { value: 1 });
+
+  const x1 = Float32Array.from([10, 10, 10, 10, 10]);
+  const x2 = Float32Array.from([0, 1, 0, 4, 0]);
+  const out = new Float32Array(5);
+  const done = evaluatePlane(guard, [x1, x2], out);
+  assert.deepEqual([...out], [0, 1, 0, 0, 0]);
+  assert.deepEqual(done, { valued: 5, blanks: [] });
+  const reached = evaluatePlane(tree('x2 == 0 and x1 / x2 > 5'), [x1, x2], out);
+  assert.equal(reached.valued, 2);
+  assert.deepEqual(reached.blanks, [
+    { reason: { kind: 'divide' }, count: 3, firstHours: [0, 2, 4] },
+  ]);
+  assert.deepEqual(
+    [...out].map((v) => (Number.isNaN(v) ? 'b' : v)),
+    ['b', 0, 'b', 0, 'b'],
+  );
+});
+
+ok('evaluateHour and evaluatePlane agree on 400 seeded trees with and, or, not', () => {
+  const rand = rng(77);
+  for (let k = 0; k < 400; k++) {
+    const t = genTree(rand, 4);
+    const names = formulaNames(t);
+    const count = names.length === 0 ? 1 : names[names.length - 1];
+    const operands = Array.from({ length: count }, () =>
+      Float32Array.from({ length: 6 }, () => [0, 1, -3, 2.5, NaN, 0][Math.floor(rand() * 6)]),
+    );
+    const out = new Float32Array(6);
+    const plane = evaluatePlane(t, operands, out);
+    let valued = 0;
+    for (let h = 0; h < 6; h++) {
+      const got = evaluateHour(
+        t,
+        operands.map((o) => o[h]),
+      );
+      if ('value' in got) {
+        valued++;
+        assert.equal(out[h], got.value, `${printFormula(t)} hour ${h}`);
+      } else assert.ok(Number.isNaN(out[h]), `${printFormula(t)} hour ${h}`);
+    }
+    assert.equal(plane.valued, valued);
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of checks) {
   try {

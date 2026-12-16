@@ -18,12 +18,14 @@ export const FORMULA_MAX_DEPTH = 64;
 export const CALC_MAX_OPERANDS = 26;
 export const CALC_MAX_CHAIN = 32;
 
-export type BinaryOp = '+' | '-' | '*' | '/' | '^' | '<' | '<=' | '>' | '>=' | '==' | '!=';
+export type BinaryOp =
+  '+' | '-' | '*' | '/' | '^' | '<' | '<=' | '>' | '>=' | '==' | '!=' | 'and' | 'or';
 export type ExprNode =
   | { readonly n: number }
   | { readonly x: number }
   | { readonly op: BinaryOp; readonly a: ExprNode; readonly b: ExprNode }
   | { readonly op: 'neg'; readonly a: ExprNode }
+  | { readonly op: 'not'; readonly a: ExprNode }
   | { readonly op: '?'; readonly if: ExprNode; readonly then: ExprNode; readonly else: ExprNode }
   | { readonly fn: 'abs' | 'min' | 'max'; readonly args: readonly ExprNode[] };
 
@@ -46,10 +48,25 @@ const TOO_LONG = 'The formula is too long.';
 const TOO_DEEP = 'The formula nests too deep.';
 const NOT_READABLE = 'is not a formula this build can read';
 
-const BINARY_OPS: readonly string[] = ['+', '-', '*', '/', '^', '<', '<=', '>', '>=', '==', '!='];
-const OTHER_OPS: readonly string[] = ['neg', '?'];
+const BINARY_OPS: readonly string[] = [
+  '+',
+  '-',
+  '*',
+  '/',
+  '^',
+  '<',
+  '<=',
+  '>',
+  '>=',
+  '==',
+  '!=',
+  'and',
+  'or',
+];
+const OTHER_OPS: readonly string[] = ['neg', 'not', '?'];
 const FUNCTIONS: readonly string[] = ['abs', 'min', 'max'];
 const COMPARE_OPS: readonly string[] = ['<', '<=', '>', '>=', '==', '!='];
+const KEYWORDS: readonly string[] = ['and', 'or', 'not'];
 
 // ------------------------------------------------------------------ limits
 
@@ -73,7 +90,7 @@ export function treeLimitProblem(tree: ExprNode): string | undefined {
         stack.push(arg);
         depths.push(depth + 1);
       }
-    } else if (node.op === 'neg') {
+    } else if (node.op === 'neg' || node.op === 'not') {
       stack.push(node.a);
       depths.push(depth + 1);
     } else if (node.op === '?') {
@@ -97,7 +114,7 @@ export function formulaNames(tree: ExprNode): number[] {
     if ('n' in node) continue;
     if ('x' in node) seen.add(node.x);
     else if ('fn' in node) stack.push(...node.args);
-    else if (node.op === 'neg') stack.push(node.a);
+    else if (node.op === 'neg' || node.op === 'not') stack.push(node.a);
     else if (node.op === '?') stack.push(node.if, node.then, node.else);
     else stack.push(node.a, node.b);
   }
@@ -108,7 +125,8 @@ export function renumberFormula(tree: ExprNode, to: (x: number) => number): Expr
   if ('n' in tree) return tree;
   if ('x' in tree) return { x: to(tree.x) };
   if ('fn' in tree) return { fn: tree.fn, args: tree.args.map((a) => renumberFormula(a, to)) };
-  if (tree.op === 'neg') return { op: 'neg', a: renumberFormula(tree.a, to) };
+  if (tree.op === 'neg' || tree.op === 'not')
+    return { op: tree.op, a: renumberFormula(tree.a, to) };
   if (tree.op === '?') {
     return {
       op: '?',
@@ -122,30 +140,36 @@ export function renumberFormula(tree: ExprNode, to: (x: number) => number): Expr
 
 // ----------------------------------------------------------------- printer
 
-/** Binding strength, loosest first: ? : , compare, sum, product, unary
- * minus, power, atom. */
+/** Binding strength, loosest first: ? : , or, and, not, compare, sum,
+ * product, unary minus, power, atom. */
 function strength(node: ExprNode): number {
-  if ('n' in node || 'x' in node || 'fn' in node) return 7;
+  if ('n' in node || 'x' in node || 'fn' in node) return 10;
   switch (node.op) {
     case '?':
       return 1;
+    case 'or':
+      return 2;
+    case 'and':
+      return 3;
+    case 'not':
+      return 4;
     case '<':
     case '<=':
     case '>':
     case '>=':
     case '==':
     case '!=':
-      return 2;
+      return 5;
     case '+':
     case '-':
-      return 3;
+      return 6;
     case '*':
     case '/':
-      return 4;
+      return 7;
     case 'neg':
-      return 5;
+      return 8;
     default:
-      return 6;
+      return 9;
   }
 }
 
@@ -160,19 +184,25 @@ function printBare(node: ExprNode): string {
   if ('fn' in node) return `${node.fn}(${node.args.map((a) => print(a, 1)).join(', ')})`;
   switch (node.op) {
     case 'neg':
-      return `-${print(node.a, 5)}`;
+      return `-${print(node.a, 8)}`;
+    case 'not':
+      return `not ${print(node.a, 4)}`;
     case '?':
       return `${print(node.if, 2)} ? ${print(node.then, 1)} : ${print(node.else, 1)}`;
+    case 'or':
+      return `${print(node.a, 2)} or ${print(node.b, 3)}`;
+    case 'and':
+      return `${print(node.a, 3)} and ${print(node.b, 4)}`;
     case '+':
     case '-':
-      return `${print(node.a, 3)} ${node.op} ${print(node.b, 4)}`;
+      return `${print(node.a, 6)} ${node.op} ${print(node.b, 7)}`;
     case '*':
     case '/':
-      return `${print(node.a, 4)} ${node.op} ${print(node.b, 5)}`;
+      return `${print(node.a, 7)} ${node.op} ${print(node.b, 8)}`;
     case '^':
-      return `${print(node.a, 7)} ^ ${print(node.b, 5)}`;
+      return `${print(node.a, 10)} ^ ${print(node.b, 8)}`;
     default:
-      return `${print(node.a, 3)} ${node.op} ${print(node.b, 3)}`;
+      return `${print(node.a, 6)} ${node.op} ${print(node.b, 6)}`;
   }
 }
 
@@ -182,7 +212,7 @@ export function printFormula(tree: ExprNode): string {
 
 // --------------------------------------------------------------- tokenizer
 
-type TokenKind = 'num' | 'x' | 'word' | 'op' | '(' | ')' | ',' | '?' | ':' | 'bad';
+type TokenKind = 'num' | 'x' | 'word' | 'kw' | 'op' | '(' | ')' | ',' | '?' | ':' | 'bad';
 interface Token {
   readonly kind: TokenKind;
   readonly text: string;
@@ -198,6 +228,15 @@ const NUMBER = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
 const WORD = /[A-Za-z_][A-Za-z0-9_]*/y;
 const XNAME = /^[xX][1-9][0-9]*$/;
 const UNICODE_OPS: Readonly<Record<string, string>> = { '−': '-', '×': '*', '÷': '/' };
+
+/** The word to write for a symbol other people's formulas use. */
+const SYMBOL_WORDS: Readonly<Record<string, string>> = {
+  '&&': 'and',
+  '&': 'and',
+  '||': 'or',
+  '|': 'or',
+  '!': 'not',
+};
 
 const notHere = (c: string) => `“${c}” is not part of a formula here.`;
 const unknownWord = (w: string) =>
@@ -222,8 +261,9 @@ function tokenize(text: string): Token[] {
     if (/[A-Za-z_]/.test(c)) {
       WORD.lastIndex = i;
       const w = (WORD.exec(text) as RegExpExecArray)[0];
-      const kind: TokenKind = XNAME.test(w) ? 'x' : 'word';
-      const known = kind === 'x' || FUNCTIONS.includes(w);
+      const isKeyword = KEYWORDS.includes(w.toLowerCase());
+      const kind: TokenKind = XNAME.test(w) ? 'x' : isKeyword ? 'kw' : 'word';
+      const known = kind === 'x' || kind === 'kw' || FUNCTIONS.includes(w);
       tokens.push({
         kind,
         text: w,
@@ -235,6 +275,19 @@ function tokenize(text: string): Token[] {
       continue;
     }
     const two = text.slice(i, i + 2);
+    const symbol = SYMBOL_WORDS[two] ?? SYMBOL_WORDS[c === '!' || c === '&' || c === '|' ? c : ''];
+    if (symbol !== undefined && two !== '!=') {
+      const len = SYMBOL_WORDS[two] !== undefined ? 2 : 1;
+      tokens.push({
+        kind: 'bad',
+        text: text.slice(i, i + len),
+        start: i,
+        end: i + len,
+        message: `Write ${symbol}, not ${text.slice(i, i + len)}.`,
+      });
+      i += len;
+      continue;
+    }
     if (two === '<=' || two === '>=' || two === '==' || two === '!=') {
       tokens.push({ kind: 'op', text: two, start: i, end: i + 2, op: two });
       i += 2;
@@ -323,6 +376,9 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
       return fail(last.start, last.end, `The formula ends before it says what to ${verb} with.`);
     }
     if (last !== undefined && (last.kind === '?' || last.kind === ':')) return ternaryNeeds(last);
+    if (last !== undefined && last.kind === 'kw') {
+      return fail(last.start, last.end, `${last.text} needs a value after it.`);
+    }
     if (tok !== undefined && tok.kind === ')' && groups === 0) {
       return fail(tok.start, tok.end, 'This ) closes nothing.');
     }
@@ -337,8 +393,11 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
     t !== undefined &&
     (t.kind === 'num' || t.kind === 'x' || t.kind === 'word' || t.kind === '(' || t.kind === 'bad');
 
+  const keywordIs = (t: Token | undefined, word: string) =>
+    t !== undefined && t.kind === 'kw' && t.text.toLowerCase() === word;
+
   function parseTernary(): ExprNode {
-    const cond = parseCompare();
+    const cond = parseOr();
     const q = peek();
     if (q !== undefined && q.kind === '?') {
       p++;
@@ -363,6 +422,35 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
       );
     }
     return cond;
+  }
+
+  function parseOr(): ExprNode {
+    let left = parseAnd();
+    while (keywordIs(peek(), 'or')) {
+      p++;
+      left = { op: 'or', a: left, b: parseAnd() };
+    }
+    return left;
+  }
+
+  function parseAnd(): ExprNode {
+    let left = parseNot();
+    while (keywordIs(peek(), 'and')) {
+      p++;
+      left = { op: 'and', a: left, b: parseNot() };
+    }
+    return left;
+  }
+
+  function parseNot(): ExprNode {
+    if (keywordIs(peek(), 'not')) {
+      p++;
+      enter();
+      const a = parseNot();
+      levels--;
+      return { op: 'not', a };
+    }
+    return parseCompare();
   }
 
   function parseCompare(): ExprNode {
@@ -447,6 +535,18 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
         return fail(t.start, t.end, t.message as string);
       case 'word':
         return parseCall(t);
+      case 'kw': {
+        if (keywordIs(t, 'not')) {
+          return fail(
+            t.start,
+            t.end,
+            'not cannot follow an operator or a minus here; put it in parentheses, as (not x1).',
+          );
+        }
+        const before = tokens[p - 1];
+        if (before !== undefined && before.kind === 'kw') return missingValue();
+        return fail(t.start, t.end, `${t.text} needs a value before it.`);
+      }
       case '(': {
         p++;
         if (++parens > FORMULA_MAX_DEPTH) tooDeep();
@@ -510,6 +610,9 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
   const rest = peek();
   if (rest !== undefined) {
     if (rest.kind === ')') fail(rest.start, rest.end, 'This ) closes nothing.');
+    if (keywordIs(rest, 'not')) {
+      fail(rest.start, rest.end, 'not goes before a value; write x1 and not x2, not x1 not x2.');
+    }
     fail(rest.start, rest.end, notHere(rest.text));
   }
   return tree;
@@ -613,7 +716,7 @@ function readChecked(raw: unknown): { readonly tree: ExprNode } | { readonly pro
     if (Object.hasOwn(node, 'op') && typeof node.op === 'string') {
       const op = node.op;
       if (!BINARY_OPS.includes(op) && !OTHER_OPS.includes(op)) return { problem: unknownKey(op) };
-      if (op === 'neg') {
+      if (op === 'neg' || op === 'not') {
         if (!hasExactly(node, ['op', 'a'])) return { problem: NOT_READABLE };
         made = { op, a: undefined };
         children.push([node.a, made, 'a']);

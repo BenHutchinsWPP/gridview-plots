@@ -751,6 +751,39 @@ ok('calcMask turns every Feb 29 off, and spanText', () => {
   assert.ok(Object.isFrozen(NO_FILTERS));
 });
 
+ok('a guarded and skips its divide: no divide tally where the left side is false', () => {
+  const ctx = makeHost();
+  const zeros = [5, 100, 3000];
+  put(
+    ctx,
+    1,
+    plane(1, (h) => 10 + (h % 7)),
+  );
+  put(
+    ctx,
+    2,
+    plane(1, (h) => (zeros.includes(h) ? 0 : 2)),
+  );
+  const guarded = ctx.store.add(def('Guard', 'x2 != 0 and x1 / x2 > 3', [op(1), op(2)]));
+  const bare = ctx.store.add(def('Bare', 'x2 == 0 or x1 / x2 > 3', [op(1), op(2)]));
+  const raw = ctx.store.add(def('Raw', 'x2 == 0 and x1 / x2 > 3', [op(1), op(2)]));
+  const engine = engineOf(ctx);
+  const g = engine.result(guarded.id);
+  assert.equal(g.ok, true);
+  assert.deepEqual(g.evaluation.blanks, []);
+  for (const h of zeros) assert.equal(g.plane[h], 0);
+  for (let h = 0; h < H; h++) {
+    if (isFeb29(h) || zeros.includes(h)) continue;
+    assert.equal(g.plane[h], (10 + (h % 7)) / 2 > 3 ? 1 : 0, `hour ${h}`);
+  }
+  assert.deepEqual(engine.result(bare.id).evaluation.blanks, []);
+  const r = engine.result(raw.id);
+  assert.deepEqual(
+    r.evaluation.blanks.map((b) => [b.reason.kind, b.count]),
+    [['divide', zeros.length]],
+  );
+});
+
 let failed = 0;
 for (const [name, fn] of checks) {
   try {

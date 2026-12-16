@@ -1214,6 +1214,10 @@ ok('every Help example reads and gives a number at its stated values', async () 
     'x1 > 500': '1',
     'x1 > x2 ? x1 - x2 : 0': '200',
     'x2 != 0 ? x1 / x2 : 0': '1.5',
+    'x1 > 500 and x2 > 300': '1',
+    'x1 > 500 or x2 > 300': '1',
+    'not x1 > 500': '0',
+    'x2 != 0 and x1 / x2 > 5': '0',
   });
   const syntax = HELP_EXAMPLES.map(([formula]) => formula).join(' ');
   for (const token of [
@@ -1231,9 +1235,31 @@ ok('every Help example reads and gives a number at its stated values', async () 
     '?',
     ':',
     '1.05',
+    ' and ',
+    ' or ',
+    'not ',
   ]) {
     assert.ok(syntax.includes(token), `an example shows ${token}`);
   }
+});
+
+ok('a divisor under and, or and not is named when its divide ran', () => {
+  const zero = { A: { ...planeOf(1, 812), unit: 'MW' }, B: { ...planeOf(1, 0), unit: 'MW' } };
+  for (const formula of [
+    'x2 == 0 and x1 / x2 > 5',
+    'not (x2 == 0 and x1 / x2 > 5)',
+    'x2 == 0 and not x1 / x2 > 5',
+  ]) {
+    const view = runCheck({ ...ready(), formula }, zero);
+    assert.match(
+      view.blanks[0],
+      /^8,760 blank: divided by zero \(x2 is 0 on Jan 1 HE 1–3\)$/,
+      formula,
+    );
+  }
+  const guarded = runCheck({ ...ready(), formula: 'x2 != 0 and x1 / x2 > 5' }, zero);
+  assert.deepEqual(guarded.blanks, []);
+  assert.equal(guarded.hours, '8,760 of 8,760 hours have a value');
 });
 
 ok('a missing operand value names its x, and a row with two years names the hour by x1', () => {

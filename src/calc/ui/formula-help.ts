@@ -25,6 +25,13 @@ export const HELP_EXAMPLES: readonly (readonly [string, string])[] = [
   ['max(x1, 0)', 'The larger of the values: x1, with negative hours as 0.'],
   ['min(x1, x2, x3)', 'The smallest of two or more values.'],
   ['x1 > 500', 'Compare: 1 in hours x1 is above 500, else 0. Its total counts those hours.'],
+  ['x1 > 500 and x2 > 300', 'Both at once: 1 in hours x1 is above 500 and x2 is above 300.'],
+  ['x1 > 500 or x2 > 300', 'Either: 1 in hours at least one of the two holds.'],
+  ['not x1 > 500', 'Reverse: 1 in hours x1 is not above 500.'],
+  [
+    'x2 != 0 and x1 / x2 > 5',
+    'The right side is skipped where the left is false: 0 where x2 is 0, not blank.',
+  ],
   ['x1 > x2 ? x1 - x2 : 0', 'If, then, else: how far x1 is above x2, and 0 where it is not.'],
   ['x2 != 0 ? x1 / x2 : 0', 'Avoid a blank: 0 in hours x2 is 0, instead of a division by zero.'],
 ];
@@ -32,8 +39,9 @@ export const HELP_VALUES: readonly number[] = [600, 400, 250];
 
 const HELP_NOTES: readonly string[] = [
   'x1, x2, … are the series listed in the editor, in that order. Click or drag an x into the formula.',
-  'Done first to last: ( ), then ^, then * and /, then + and -, then comparisons (< <= > >= == !=), then ? :.',
-  'A comparison gives 1 when it holds and 0 when it does not.',
+  'Done first to last: ( ), then ^, then * and /, then + and -, then comparisons (< <= > >= == !=), then not, then and, then or, then ? :. So not x1 > 5 is not (x1 > 5), and a or b and c is a or (b and c).',
+  'Write and, or, not in words, any letter case; && || ! are not read. Put not in parentheses after an operator or a minus: x1 > (not x2).',
+  'A comparison, and, or and not give 1 when they hold and 0 when they do not; any value but 0 counts as true.',
   'An hour with no value in a series it uses is blank, and so is a division by zero: blank, never 0.',
 ];
 
