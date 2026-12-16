@@ -15,6 +15,11 @@
 //     the grouping, never its `members`, so a Calculation follows group edits;
 //     `cleanOperand` copies only the fields an operand has, whatever row the
 //     caller picked from.
+//   * **The unit follows the formula** (`settleUnit`): while it is true/false
+//     the unit is `true/false`, a total over hours meaningful, and the unit
+//     the author had picked comes back when it stops being so. It is read off
+//     the formula at every repaint, so the way the editor was opened does not
+//     matter.
 //   * **Removing an x renumbers the formula**, through the tree when the text
 //     parses and token by token when it does not; an x the formula names
 //     cannot be removed.
@@ -32,6 +37,7 @@ import {
 } from '../../model/calendar';
 import type { Filters } from '../../model/types';
 import { spanText, type DraftResult } from '../engine';
+import { conditionProblem, countHours, sideProblem } from '../condition';
 import { evaluateHour } from '../evaluate';
 import {
   CALC_MAX_OPERANDS,
@@ -67,6 +73,9 @@ export interface Draft {
   readonly selected: number | null;
 }
 
+/** The unit of a true/false Calculation: its total is the hours true. */
+export const CONDITION_UNIT = 'true/false';
+
 export function newDraft(): Draft {
   return {
     name: '',
@@ -87,7 +96,10 @@ export function draftOf(calc: Calculation, units: readonly UnitChoice[]): Draft 
     id: calc.id,
     name: calc.name,
     unit: calc.unit,
-    custom: units !== undefined && !units.some((choice) => choice.unit === calc.unit),
+    custom:
+      units !== undefined &&
+      calc.unit !== CONDITION_UNIT &&
+      !units.some((choice) => choice.unit === calc.unit),
     temporal: calc.temporal,
     operands: calc.operands.map(cleanOperand),
     formula: calc.formula === null ? '' : printFormula(calc.formula),
@@ -119,6 +131,57 @@ function sameValue(a: unknown, b: unknown): boolean {
     keys.length === Object.keys(right).length &&
     keys.every((key) => key in right && sameValue(left[key], right[key]))
   );
+}
+
+/** The unit choice a draft had before the formula was true/false. */
+export interface UnitMemory {
+  readonly unit: string | null;
+  readonly custom: boolean;
+  readonly temporal: 'SUM' | 'MEAN' | null;
+}
+
+/** Whether the draft's formula is true/false now: it reads, every x is
+ * picked, and `conditionProblem` finds nothing. */
+export function isTrueFalseDraft(draft: Draft, store: CalculationStore): boolean {
+  const def = draftDef(draft);
+  return def !== null && conditionProblem(def, store) === undefined;
+}
+
+/** The draft with the unit its formula calls for. True/false: the fixed unit,
+ * remembering the one it had. Not true/false while holding that fixed unit:
+ * the remembered unit back, or none, which must be picked. A Custom unit the
+ * author typed is theirs and is never replaced by leaving true/false. */
+export function settleUnit(
+  draft: Draft,
+  trueFalse: boolean,
+  remembered: UnitMemory | null,
+): { readonly draft: Draft; readonly remembered: UnitMemory | null } {
+  const fixed = draft.unit === CONDITION_UNIT && !draft.custom;
+  if (trueFalse) {
+    if (fixed && draft.temporal === 'SUM') return { draft, remembered };
+    return {
+      draft: { ...draft, unit: CONDITION_UNIT, custom: false, temporal: 'SUM' },
+      remembered: fixed
+        ? remembered
+        : { unit: draft.unit, custom: draft.custom, temporal: draft.temporal },
+    };
+  }
+  if (!fixed) return { draft, remembered };
+  const back = remembered ?? { unit: null, custom: false, temporal: null };
+  return { draft: { ...draft, ...back }, remembered: null };
+}
+
+/** The draft an editor opens with: the stored Calculation, or a blank one,
+ * with the unit its formula calls for. A saved true/false Calculation that
+ * carries another unit opens already corrected, so the correction is no
+ * unsaved change, and what it carried is kept to give back. */
+export function openingDraft(
+  calc: Calculation | undefined,
+  units: readonly UnitChoice[],
+  store: CalculationStore,
+): { readonly draft: Draft; readonly remembered: UnitMemory | null } {
+  const draft = calc !== undefined ? draftOf(calc, units) : newDraft();
+  return settleUnit(draft, isTrueFalseDraft(draft, store), null);
 }
 
 export interface PickPath {
@@ -494,6 +557,8 @@ export function saveWaits(
   parsed: ParsedFormula,
   store: CalculationStore,
   spanOf: SpanOf,
+  /** The editor was opened as a condition: the formula must be true/false. */
+  condition = false,
 ): string[] {
   const out: string[] = [];
   const count = draft.operands.length;
@@ -515,8 +580,12 @@ export function saveWaits(
   const next = parsed.names.length > 0 ? parsed.names[parsed.names.length - 1] : 0;
   if (next === count + 1) out.push(`pick x${next}.`);
   // An empty formula is `write a formula.` above, not a problem to count.
-  if (named && parsed.problems.length > 0) {
-    out.push(`the formula has ${plural(parsed.problems.length, 'problem')}.`);
+  const issues = trueFalseIssues(draft, parsed, store);
+  const counted = parsed.problems.length + issues.length;
+  if (named && counted > 0) out.push(`the formula has ${plural(counted, 'problem')}.`);
+  if (condition && issues.length === 0) {
+    const why = conditionWait(draft, parsed, store);
+    if (why !== undefined) out.push(`the formula must be true or false: ${why}`);
   }
   const first = count > 0 ? spanOf(draft.operands[0]) : undefined;
   if (first !== undefined) {
@@ -534,6 +603,44 @@ export function saveWaits(
     out.push('say whether a total over hours means anything.');
   }
   return out;
+}
+
+/** The `def` a formula that reads would be saved as, or null while it does
+ * not (a problem, an x past the operands, no operand). */
+function readableDef(draft: Draft, parsed: ParsedFormula): CalculationDef | null {
+  const count = draft.operands.length;
+  if (count === 0 || parsed.tree === null || parsed.problems.length > 0) return null;
+  if (parsed.names.length > 0 && parsed.names[parsed.names.length - 1] > count) return null;
+  return {
+    name: draft.name,
+    unit: '',
+    temporal: 'MEAN',
+    operands: draft.operands,
+    formula: parsed.tree,
+  };
+}
+
+/** A side of `and`, `or` or `not` that is not true/false, as the formula's
+ * own problems, in any Calculation. Empty while the formula does not
+ * read. */
+export function trueFalseIssues(
+  draft: Draft,
+  parsed: ParsedFormula,
+  store: CalculationStore,
+): string[] {
+  const def = readableDef(draft, parsed);
+  const why = def === null ? undefined : sideProblem(def, store);
+  return why === undefined ? [] : [why];
+}
+
+/** Why a formula that reads is not a Condition, or undefined. */
+function conditionWait(
+  draft: Draft,
+  parsed: ParsedFormula,
+  store: CalculationStore,
+): string | undefined {
+  const def = readableDef(draft, parsed);
+  return def === null ? undefined : conditionProblem(def, store);
 }
 
 export interface CheckView {
@@ -562,6 +669,8 @@ export type WorkedTokens = readonly { readonly text: string; readonly x?: number
 const valueText = (v: number) =>
   v.toLocaleString('en-US', { maximumSignificantDigits: 4, useGrouping: true });
 const BLANK_CELL = '—';
+/** A true/false value as the check prints it: `true`, `false`. */
+const truthText = (v: number) => (v !== 0 ? 'true' : 'false');
 /** The engine's refusal of a line under a TOU filter; a test pins the two together. */
 const TOU_REFUSAL = 'A Calculation has no TOU hours, so a TOU filter cannot keep any of them.';
 
@@ -635,6 +744,8 @@ export function checkView(
   filters: Filters,
   lastWorked: string | undefined,
   spanOf: SpanOf,
+  /** The formula is true/false: the hours line counts the hours it is true. */
+  trueFalse = false,
 ): CheckView {
   const waits = (lead: string): CheckView => ({
     state: 'waits',
@@ -716,7 +827,12 @@ export function checkView(
           yearsNote: `Years and weekdays follow x1 (${spanText(span)}). ${joinAnd(apart.map(({ x, other }) => `x${x} is ${spanText(other)}`))}: hours pair by date.`,
         }
       : {}),
-    hours: `${done.evaluation.valued.toLocaleString('en-US')} of ${(8760 * span.numYears).toLocaleString('en-US')} hours have a value`,
+    hours: trueFalse
+      ? (() => {
+          const { trueHours, ofHours } = countHours(done.plane, span);
+          return `true in ${trueHours.toLocaleString('en-US')} of ${ofHours.toLocaleString('en-US')} hours`;
+        })()
+      : `${done.evaluation.valued.toLocaleString('en-US')} of ${(8760 * span.numYears).toLocaleString('en-US')} hours have a value`,
     blanks,
     warnings: [...done.warnings],
     ...(leaps.length > 0
@@ -744,7 +860,13 @@ export function checkHours(span: YearSpan): Int32Array {
 
 /** One row of the table: x1's date for `hour`, each operand's value and the
  * result. An x from another first year pairs by date, as the engine does. */
-export function checkRow(result: DraftResult, calendar: Uint32Array, hour: number): CheckRow {
+export function checkRow(
+  result: DraftResult,
+  calendar: Uint32Array,
+  hour: number,
+  /** The result is true/false: it prints `true` or `false`. */
+  trueFalse = false,
+): CheckRow {
   const done = result.result;
   const firstYear = done.ok ? done.span.firstYear : 0;
   const value = done.ok ? done.plane[hour] : NaN;
@@ -752,9 +874,10 @@ export function checkRow(result: DraftResult, calendar: Uint32Array, hour: numbe
     when: whenOf(calendar, hour, firstYear + Math.floor(hour / YEAR_SLOT_HOURS)),
     values: result.operands.map((line) => {
       const v = line === null ? NaN : line.values[hour];
-      return Number.isNaN(v) ? BLANK_CELL : valueText(v);
+      if (Number.isNaN(v)) return BLANK_CELL;
+      return line?.unit === CONDITION_UNIT ? truthText(v) : valueText(v);
     }),
-    result: Number.isNaN(value) ? BLANK_CELL : valueText(value),
+    result: Number.isNaN(value) ? BLANK_CELL : trueFalse ? truthText(value) : valueText(value),
     blank: Number.isNaN(value),
   };
 }
@@ -795,10 +918,20 @@ export function workedAt(
     const line = result.operands[x - 1];
     const v = line === null ? NaN : line.values[hour];
     const have = line === null ? '' : line.unit;
-    tokens.push({ text: `x${x} ${valueText(v)}${have === '' ? '' : ` ${have}`}`, x });
+    tokens.push({
+      text:
+        have === CONDITION_UNIT
+          ? `x${x} ${truthText(v)}`
+          : `x${x} ${valueText(v)}${have === '' ? '' : ` ${have}`}`,
+      x,
+    });
     at = word.index + word[0].length;
   }
   if (at < text.length) tokens.push({ text: text.slice(at) });
+  if (unit === CONDITION_UNIT) {
+    tokens.push({ text: ` = ${truthText(done.plane[hour])}` });
+    return { tokens };
+  }
   const total = valueText(done.plane[hour]);
   tokens.push({ text: ` = ${unit === '' ? total : `${total} ${unit}`}` });
   return { tokens };

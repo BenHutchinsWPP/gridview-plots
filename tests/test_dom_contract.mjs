@@ -35,7 +35,7 @@ const { createBrowseDetent } = await import('../src/ui/browse-detent.ts');
 const { createPane } = await import('../src/ui/panes/pane.ts');
 const { createChrome } = await import('../src/ui/shell.ts');
 const { createDateStrip } = await import('../src/ui/date-strip.ts');
-const { createFilterRail } = await import('../src/ui/filter-rail.ts');
+const { createFilterRail, NO_CONDITION_VIEW } = await import('../src/ui/filter-rail.ts');
 const { SLOT_MONTH_LENGTHS, SLOT_MONTH_STARTS, yearsStillLoaded } =
   await import('../src/model/calendar.ts');
 
@@ -1795,7 +1795,11 @@ console.log(
       /<details[^>]*class="filter-group filter-collapsible" open[^>]*>\s*<summary class="filter-label">[^<]+(?:&amp;[^<]+)?<button[^>]*class="filter-clear"/g,
     ),
   ];
-  assert.equal(groups.length, 6, 'Years, Months & days, Hour, Day, Season and TOU each fold');
+  assert.equal(
+    groups.length,
+    7,
+    'Years, Months & days, Hour, Day, Season, Conditional and TOU each fold',
+  );
   assert.ok(!template.includes('<div class="filter-group"'), 'no filter is left unfoldable');
   assert.ok(
     read('src/ui/filter-rail.ts').includes('event.preventDefault();'),
@@ -1834,7 +1838,16 @@ console.log(
   clear.dataset.filter = 'years';
   root.querySelector('[data-el="filters-section"]').appendChild(clear);
   const patches = [];
-  const rail = createFilterRail(root, (patch) => patches.push(patch));
+  const whole = createFilterRail(root, (patch) => patches.push(patch), {
+    onNew() {},
+    onEdit() {},
+  });
+  // These checks are about the chips; test_condition_rail.mjs drives the Conditional section.
+  const rail = {
+    reset: whole.reset,
+    render: (query, spans, years) =>
+      whole.render({ conditionId: null, ...query }, spans, years, NO_CONDITION_VIEW),
+  };
   const filters = {
     years: null,
     dates: null,

@@ -15,6 +15,10 @@
 //   * **The store, the catalog and the Cases are read at each repaint**, never
 //     once at open: a load can finish while the modal is up, and a catalog or
 //     store kept from before would offer a series that is gone.
+//   * **A condition is the same editor** opened with `condition`: another
+//     title and subtitle, and Save waits until the formula is true/false. The
+//     unit rule holds however it was opened (`settleUnit`), and the fixed unit
+//     is shown as text, not offered as a choice.
 //   * **Escape cancels; Enter submits nothing.** Save is a button, so a stray
 //     Enter in the formula box cannot store a half-written Calculation.
 
@@ -29,19 +33,23 @@ import type { Calculation, CalculationStore, Operand } from '../model';
 import type { UnitChoice } from '../units';
 import type { OperandCatalog } from './catalog';
 import {
+  CONDITION_UNIT,
   addOperand,
   checkView,
   draftChanged,
   draftDef,
-  draftOf,
-  newDraft,
+  isTrueFalseDraft,
+  openingDraft,
   pickerView,
   removeOperand,
   saveWaits,
   seriesRows,
+  settleUnit,
+  trueFalseIssues,
   type CheckView,
   type Draft,
   type PickPath,
+  type UnitMemory,
 } from './editor-model';
 import { openFormulaHelp } from './formula-help';
 
@@ -63,6 +71,9 @@ const CALCULATIONS_NOTE =
   'Calculations pick their own Cases. On Edit, this list leaves out the Calculation itself and any that uses it: no loops.';
 const SUBTITLE =
   'A Calculation is an hourly line made by a formula over series you pick. Pick each one on the left; it joins the list as the next x.';
+/** The subtitle of a condition: what the formula must be, and one example. */
+export const CONDITION_SUBTITLE =
+  'A condition keeps the hours in which its formula is true. The formula must be true or false in each hour; join tests with and, as in x1 > 50000 and x2 > 200. Pick each series on the left.';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -100,7 +111,7 @@ export function loadedCaseLabel(
 
 export function openCalculationEditor(
   host: CalcEditorHost,
-  request: { readonly id?: string; readonly focus?: number },
+  request: { readonly id?: string; readonly focus?: number; readonly condition?: boolean },
 ): void {
   const { store, engine, units } = host;
   const existing = request.id !== undefined ? store.get(request.id) : undefined;
@@ -112,7 +123,11 @@ export function openCalculationEditor(
    * so Save must not write where the id now points at something else. */
   const openRev = store.rev();
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  let draft: Draft = existing !== undefined ? draftOf(existing, units) : newDraft();
+  const asCondition = request.condition === true;
+  const opening = openingDraft(existing, units, store);
+  let draft: Draft = opening.draft;
+  /** The unit choice from before the formula was true/false, to give back. */
+  let remembered: UnitMemory | null = opening.remembered;
   if (
     request.focus !== undefined &&
     Number.isInteger(request.focus) &&
@@ -151,7 +166,7 @@ export function openCalculationEditor(
   const title = el('h2');
   title.id = 'calc-editor-title';
   modal.setAttribute('aria-labelledby', title.id);
-  modal.append(title, el('p', 'modal-subtitle', SUBTITLE));
+  modal.append(title, el('p', 'modal-subtitle', asCondition ? CONDITION_SUBTITLE : SUBTITLE));
 
   const cols = el('div', 'calc-cols');
   const browserCol = el('div', 'calc-col');
@@ -184,8 +199,12 @@ export function openCalculationEditor(
     custom.value = CUSTOM;
     unitSelect.appendChild(custom);
   }
+  // A true/false formula has one unit, shown as text rather than offered.
+  const unitFixed = el('div', 'calc-unit-fixed', CONDITION_UNIT);
+  unitFixed.title = 'A true/false result is counted in hours: its total is the hours it is true.';
+  unitFixed.hidden = true;
   const unitField = el('label', 'calc-field calc-unit');
-  unitField.append(el('span', 'groups-head', 'Unit'), unitSelect);
+  unitField.append(el('span', 'groups-head', 'Unit'), unitSelect, unitFixed);
   const nameRow = el('div', 'calc-row');
   nameRow.append(nameField, unitField);
 
@@ -306,7 +325,7 @@ export function openCalculationEditor(
   const actions = el('div', 'modal-actions');
   const cancel = el('button', 'btn', 'Cancel');
   cancel.type = 'button';
-  const save = el('button', 'btn btn-primary', 'Save calculation');
+  const save = el('button', 'btn btn-primary', asCondition ? 'Save condition' : 'Save calculation');
   save.type = 'button';
   actions.append(cancel, save);
   modal.append(status, actions);
@@ -467,7 +486,7 @@ export function openCalculationEditor(
     seriesNote.textContent = listNote;
   }
 
-  function paintFormula(parsed: ParsedFormula): void {
+  function paintFormula(parsed: ParsedFormula, issues: readonly string[]): void {
     if (formulaInput.value !== draft.formula) formulaInput.value = draft.formula;
     const text = draft.formula;
     const line = Array.from({ length: text.length }, () => ' ');
@@ -492,6 +511,7 @@ export function openCalculationEditor(
         }
         return row;
       }),
+      ...issues.map((issue) => el('div', 'calc-problem', issue)),
     );
   }
 
@@ -658,6 +678,9 @@ export function openCalculationEditor(
       : draft.unit === null || index < 0
         ? NONE
         : String(index);
+    const fixed = draft.unit === CONDITION_UNIT && !draft.custom;
+    unitSelect.hidden = fixed;
+    unitFixed.hidden = !fixed;
     customBox.hidden = !draft.custom;
     if (customUnit.value !== (draft.unit ?? '')) customUnit.value = draft.unit ?? '';
     for (const radio of radios) radio.checked = radio.value === draft.temporal;
@@ -683,8 +706,15 @@ export function openCalculationEditor(
   let seenRev = openRev;
 
   function repaint(): void {
-    title.textContent =
-      draft.id !== undefined ? `Edit calculation: ${draft.name}` : 'New calculation';
+    const trueFalse = isTrueFalseDraft(draft, store);
+    ({ draft, remembered } = settleUnit(draft, trueFalse, remembered));
+    title.textContent = asCondition
+      ? draft.id !== undefined
+        ? 'Edit condition'
+        : 'New condition'
+      : draft.id !== undefined
+        ? `Edit calculation: ${draft.name}`
+        : 'New calculation';
     if (nameInput.value !== draft.name) nameInput.value = draft.name;
     paintUnit();
 
@@ -707,18 +737,18 @@ export function openCalculationEditor(
       checkKey = key;
       const def = draftDef(draft);
       const result = def === null ? null : engine.draft(def);
-      const made = checkView(draft, parsed, result, host.filters(), lastWorked, spanOf);
+      const made = checkView(draft, parsed, result, host.filters(), lastWorked, spanOf, trueFalse);
       if (made.state === 'works' && parsed.tree !== null) lastWorked = printFormula(parsed.tree);
       checked = { result, view: made };
     }
     const { view } = checked;
 
     paintSeries(parsed);
-    paintFormula(parsed);
+    paintFormula(parsed, trueFalseIssues(draft, parsed, store));
     paintCheck(view);
     paintBrowser(casesSig);
 
-    const waits = saveWaits(draft, parsed, store, spanOf);
+    const waits = saveWaits(draft, parsed, store, spanOf, asCondition);
     if (changedSinceOpen()) waits.push(CHANGED);
     // A draft made before a restore may name a series the Cases no longer hold.
     draft.operands.forEach((operand, i) => {

@@ -75,6 +75,7 @@ import { appendSizeOf, appendTableOf, createRetainGates, TABLE_KINDS } from './t
 import { createTableAttach } from './app/attach';
 import { createInventory, groupsInput } from './inventory/store';
 import { showContentsPanel } from './ui/contents-panel';
+import { composeConditionView } from './ui/condition-view';
 import { createChrome, createSectionHost } from './ui/shell';
 import { createBrowseDrawer, type HourlyDownload } from './ui/browse-drawer';
 import { exportHourly } from './app/hourly-export';
@@ -370,7 +371,21 @@ function render(): void {
   sections.sync(hasCases, frame.notes);
   charts.render(frame.charts);
   frame.settle();
-  shell.render(query, views.loadedSpans(), views.loadedYears());
+  const filters = filtersNow();
+  shell.render(
+    query,
+    views.loadedSpans(),
+    views.loadedYears(),
+    composeConditionView({
+      store: calcStore,
+      engine: calcEngine,
+      conditionId: query.conditionId,
+      condition: filters.condition,
+      caseLabel: (caseId) => (views.hasCase(caseId) ? views.caseLabel(caseId) : undefined),
+      loadedYears: views.loadedYears(),
+      hasCases,
+    }),
+  );
 
   const { browse: drawer } = frame;
   browseDrawer.render({
@@ -887,6 +902,40 @@ function calcSpanOf(id: string): YearSpan | undefined {
   return result?.ok ? result.span : undefined;
 }
 
+/** The Calculation editor, from the Calculations tab and the rail's
+ * Conditional section alike. */
+function openEditorFor(request: Parameters<typeof openCalculationEditor>[1]): void {
+  openCalculationEditor(
+    {
+      store: calcStore,
+      engine: calcEngine,
+      // A getter: the editor reads the catalog at every repaint, so a load
+      // that finishes while it is open is seen.
+      get catalog() {
+        return browseWiring.operandCatalog();
+      },
+      units: unitChoices(),
+      filters: filtersNow,
+      caseLabel: views.caseLabel,
+      spanOf: (operand) =>
+        'calculation' in operand
+          ? calcSpanOf(operand.calculation)
+          : views.hasCase(operand.series.caseId)
+            ? views.spanOfCase(operand.series.caseId)
+            : undefined,
+      saved(calc) {
+        calculations.refreshPins();
+        notes.set('session', [`Saved ${calc.name}.`]);
+        // Saving a new condition turns it on; setFilters renders.
+        if (request.condition === true && request.id === undefined) {
+          setFilters({ conditionId: calc.id });
+        } else render();
+      },
+    },
+    request,
+  );
+}
+
 /** The Calculations tab's buttons and the pins that follow a definition. */
 const calculations = createCalculations({
   store: calcStore,
@@ -899,34 +948,7 @@ const calculations = createCalculations({
   notice: (text) => browseDrawer.showNotice(text === null ? null : { tabId: CALC_TAB_ID, text }),
   say: (lines) => notes.set('session', [...lines]),
   render: () => render(),
-  openEditor(request) {
-    openCalculationEditor(
-      {
-        store: calcStore,
-        engine: calcEngine,
-        // A getter: the editor reads the catalog at every repaint, so a load
-        // that finishes while it is open is seen.
-        get catalog() {
-          return browseWiring.operandCatalog();
-        },
-        units: unitChoices(),
-        filters: filtersNow,
-        caseLabel: views.caseLabel,
-        spanOf: (operand) =>
-          'calculation' in operand
-            ? calcSpanOf(operand.calculation)
-            : views.hasCase(operand.series.caseId)
-              ? views.spanOfCase(operand.series.caseId)
-              : undefined,
-        saved(calc) {
-          calculations.refreshPins();
-          notes.set('session', [`Saved ${calc.name}.`]);
-          render();
-        },
-      },
-      request,
-    );
-  },
+  openEditor: openEditorFor,
 });
 
 /** The browse drawer's tabs, handlers and Selected-tab switches. */
@@ -1005,6 +1027,10 @@ const section = mountSection(sectionRoot, {
     }),
   onFiltersChange: setFilters,
   onDatesChange: (dates) => setFilters({ dates }),
+  condition: {
+    onNew: () => openEditorFor({ condition: true }),
+    onEdit: (id) => openEditorFor({ id, condition: true }),
+  },
   onFigure: (capture, shown) =>
     openFigureDialog({
       capture,

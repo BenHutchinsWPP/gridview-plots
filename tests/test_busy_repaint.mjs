@@ -84,6 +84,24 @@ ok('the chrome repaint reaches neither the drawer nor the panes');
   assert.equal(chrome.inert, false, 'and takes input again once the load ends');
   document.fire('keydown', keydown('r'));
   assert.deepEqual(heard, ['r'], 'so the same key then reaches the section');
+
+  // A tick or choice keeps focus once clicked, so a shortcut answers from one
+  // in the section; not from a text box, nor from a dialog outside it.
+  const input = (type, parent) => {
+    const el = document.createElement('input');
+    el.type = type;
+    parent?.appendChild(el);
+    return el;
+  };
+  for (const type of ['radio', 'checkbox', 'text', 'number']) {
+    heard.length = 0;
+    document.fire('keydown', keydown('r', input(type, chrome)));
+    const picks = type === 'radio' || type === 'checkbox';
+    assert.deepEqual(heard, picks ? ['r'] : [], `r with a ${type} focused`);
+    heard.length = 0;
+    document.fire('keydown', keydown('r', input(type)));
+    assert.deepEqual(heard, [], `r with a dialog's ${type} focused`);
+  }
 }
 const css = readFileSync(join(root, 'src/styles.css'), 'utf8');
 const zOf = (selector) => {

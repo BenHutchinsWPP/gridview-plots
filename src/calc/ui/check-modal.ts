@@ -32,7 +32,14 @@ import 'tabulator-tables/dist/css/tabulator_simple.min.css';
 import { buildCalendar } from '../../model/calendar';
 import { cellText, clipboardCell, escapeHtml, plainClipboard } from '../../ui/cell-text';
 import type { DraftResult } from '../engine';
-import { checkHours, checkRow, workedAt, type CheckView, type Draft } from './editor-model';
+import {
+  CONDITION_UNIT,
+  checkHours,
+  checkRow,
+  workedAt,
+  type CheckView,
+  type Draft,
+} from './editor-model';
 import { closeRow, el, overlay } from './overlay';
 
 // As the drawer's table registers them: Clipboard's Ctrl+C binding reads the
@@ -102,6 +109,8 @@ export function openCheckMath(
   const all = checkHours(span);
   const blankHours = all.filter((hour) => Number.isNaN(done.plane[hour]));
 
+  /** A true/false result prints `true` and `false`, not 1 and 0. */
+  const truth = draft.unit === CONDITION_UNIT;
   const worked = el('div', 'calc-check-worked');
   worked.setAttribute('role', 'status');
   let picked = all.find((hour) => !Number.isNaN(done.plane[hour])) ?? all[0];
@@ -110,7 +119,7 @@ export function openCheckMath(
       worked.replaceChildren();
       return;
     }
-    const when = checkRow(result, calendar, picked).when;
+    const when = checkRow(result, calendar, picked, truth).when;
     const got = workedAt(draft, result, picked);
     const line = el('div', 'calc-work');
     if ('tokens' in got) {
@@ -148,7 +157,7 @@ export function openCheckMath(
   // The row being drawn, worked once for all its cells.
   let memo: { h: number; row: ReturnType<typeof checkRow> } | undefined;
   const rowAt = (h: number) => {
-    if (memo?.h !== h) memo = { h, row: checkRow(result, calendar, h) };
+    if (memo?.h !== h) memo = { h, row: checkRow(result, calendar, h, truth) };
     return memo.row;
   };
   const hourOf = (cell: CellComponent) => (cell.getData() as HourRow).h;

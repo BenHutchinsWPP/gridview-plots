@@ -14,7 +14,7 @@ import type { DateSet } from '../model/date-range';
 import type { RailChange } from '../model/types';
 import type { FigureCapture } from '../figure/build';
 import { within } from './dom';
-import { createFilterRail, type FilterRail } from './filter-rail';
+import { createFilterRail, type ConditionActions, type FilterRail } from './filter-rail';
 import { mountPaneFocus } from './pane-focus';
 import { createCharts, type Charts } from './charts';
 
@@ -39,6 +39,8 @@ export function mountSection(
     onBoxDimChange(pane: number, dim: string): void;
     onFigure(capture: FigureCapture, shown: { wholeYear: boolean }): void;
     onDatesChange(dates: DateSet | null): void;
+    /** The rail's Conditional section: "New condition…" and "Edit…". */
+    condition: ConditionActions;
   },
 ): SectionHandle {
   root.className = 'gv-section';
@@ -54,7 +56,7 @@ export function mountSection(
     kindDim.textContent = handlers.entityDim;
   }
 
-  const rail = createFilterRail(root, handlers.onFiltersChange);
+  const rail = createFilterRail(root, handlers.onFiltersChange, handlers.condition);
   mountPaneFocus(root, rail.reset);
 
   return {

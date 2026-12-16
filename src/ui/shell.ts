@@ -40,7 +40,14 @@ let toggleRailAction: (() => void) | null = null;
 
 document.addEventListener('keydown', (event) => {
   const target = event.target as HTMLElement | null;
-  if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return;
+  const from = target ? keySections.find((section) => section.root.contains(target)) : null;
+  if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) {
+    // A section's tick or choice takes no letters, and keeps focus once
+    // clicked: `r` must still answer there. In a dialog it would act on the
+    // page behind.
+    const picks = /^(checkbox|radio)$/.test((target as HTMLInputElement).type);
+    if (!picks || !from) return;
+  }
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   // A load refuses input (see the busy overlay in `createChrome`), and a
   // shortcut such as `r` would otherwise re-scope the app under it.
@@ -50,7 +57,6 @@ document.addEventListener('keydown', (event) => {
     toggleRailAction?.();
     return;
   }
-  const from = target ? keySections.find((section) => section.root.contains(target)) : null;
   (from ?? focusedSection)?.handle(event);
 });
 

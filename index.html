@@ -176,6 +176,15 @@
           <div data-el="season-chips" class="chip-grid"></div>
         </details>
 
+        <!-- The hours a true/false Calculation keeps: src/ui/condition-view.ts. -->
+        <details data-el="cond-group" class="filter-group filter-collapsible" open>
+          <summary class="filter-label">Conditional<button type="button" class="filter-clear" data-filter="conditionId" title="Turn the Conditional filter off">clear</button></summary>
+          <div data-el="cond-intro" class="cond-intro" hidden></div>
+          <div data-el="cond-list" class="cond-list" role="radiogroup" aria-label="Conditional filter" hidden></div>
+          <div data-el="cond-detail" class="cond-detail" hidden></div>
+          <button type="button" data-el="cond-new" class="btn cond-new" hidden>New condition…</button>
+        </details>
+
         <!-- Hidden to give the rail its room: TOU went unused. It still
              renders and filters, so removing `hidden` brings it back. -->
         <details class="filter-group filter-collapsible" open hidden>

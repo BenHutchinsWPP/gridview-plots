@@ -60,7 +60,12 @@ export interface CalculationsHost {
   render(): void;
   /** Opens the editor on a Calculation (`id`), or a new one; `focus` is the
    * series to fix. */
-  openEditor(request: { readonly id?: string; readonly focus?: number }): void;
+  openEditor(request: {
+    readonly id?: string;
+    readonly focus?: number;
+    /** The rail's "New condition…" / "Edit…": saving turns it on. */
+    readonly condition?: boolean;
+  }): void;
 }
 
 /** The drawn line's "% of range" reads 0..100; a tab's ratio cells read 0..1
