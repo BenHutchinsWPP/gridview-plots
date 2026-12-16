@@ -965,6 +965,32 @@ function markedHours(type, values, window) {
 /** A year of hours, each `null` unless kept by `keep`. */
 const keptWhere = (keep) => Array.from({ length: 8784 }, (_, h) => (keep(h) ? 5 : null));
 
+check('a run narrower than a pixel is not cut out with the gaps on its sides', () => {
+  for (const type of ['time', 'stacked']) {
+    const { plot } = markedHours(
+      type,
+      keptWhere((h) => h % 24 < 5),
+    );
+    const cut = (gaps) => plot.options.series[1].gaps(plot, 1, 0, 8783, gaps);
+    const { width } = plot.options.series[1];
+    const h = width / 2;
+    // uPlot hands over whole pixels: two gaps that meet at 12 have a run there.
+    const wide = cut([
+      [10, 12],
+      [12, 40],
+    ]);
+    assert.deepEqual(
+      wide,
+      [
+        [10 + h, 12 - h],
+        [12 + h, 40 - h],
+      ],
+      `${type}: the pen's width is left for the run`,
+    );
+    assert.deepEqual(cut([[10, 10 + width]]), [], 'a gap with no room for it is not cut');
+  }
+});
+
 check('a lone hour beside a long run is marked, and only it', () => {
   for (const type of ['time', 'stacked']) {
     const { show, idxs, plot } = markedHours(

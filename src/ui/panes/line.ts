@@ -310,6 +310,26 @@ function lonePoints(self: uPlot, seriesIndex: number, show: boolean): number[] |
 }
 
 /**
+ * The gaps to cut out of a line, each held off the hours beside it by half the
+ * pen. uPlot rounds a gap's ends to whole pixels and cuts everything between
+ * two gaps that meet, so a run narrower than a pixel (an evening peak, over a
+ * year) disappeared on most days. A gap too narrow to leave room is not cut:
+ * such days read as a band, as they do in a Figure.
+ */
+export function visibleGaps(
+  self: uPlot,
+  seriesIndex: number,
+  _from: number,
+  _to: number,
+  gaps: uPlot.Series.Gaps,
+): uPlot.Series.Gaps {
+  const half = ((self.series[seriesIndex].width ?? 1) * (devicePixelRatio || 1)) / 2;
+  return gaps
+    .map(([from, to]): uPlot.Series.Gap => [from + half, to - half])
+    .filter(([from, to]) => to > from);
+}
+
+/**
  * A dot on each series' highest and lowest point in the VISIBLE window,
  * recomputed on every draw so a zoom re-marks what is on screen. A NULL in
  * `colors` means no markers (limit lines: their extremes are not readings).
@@ -796,6 +816,7 @@ export function createTimeAdapter(host: PaneHost): PaneAdapter {
           width: 1,
           dash: s.dashed ? PREVIEW_DASH : undefined,
           points: { show: showPoints, filter: lonePoints, size: 3 },
+          gaps: visibleGaps,
         })),
         ...limits.map((limit) => ({
           label: limit.name,
@@ -1341,6 +1362,7 @@ export function createStackedAdapter(host: PaneHost): PaneAdapter {
           width: 1.5,
           dash: s.dashed ? PREVIEW_DASH : undefined,
           points: { show: showPoints, filter: lonePoints, size: 3 },
+          gaps: visibleGaps,
         })),
       ];
       // Each column is a running sum, so without bands every fill would reach
