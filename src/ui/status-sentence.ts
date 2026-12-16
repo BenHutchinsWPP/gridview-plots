@@ -7,6 +7,7 @@
 // Kept free of DOM and chart imports so it loads under Node and is tested as
 // behaviour (tests/test_status_sentence.mjs).
 
+import { oneLine } from '../lookups/parse';
 import { DAY_NAMES, SEASON_NAMES, TOU_LABELS } from '../model/calendar';
 import { setLabel } from '../model/date-range';
 import type { Filters } from '../model/types';
@@ -63,7 +64,13 @@ export interface StatusView {
  * counted out of, never the slot's length. The Years and dates filters shrink
  * the count and leave the whole: "8,784 of 26,304 h · 2036" is 2036 of a
  * three-year Case. */
-export function statusSentence(view: StatusView, keptHours: number, ofHours: number): string {
+export function statusSentence(
+  view: StatusView,
+  keptHours: number,
+  ofHours: number,
+  /** `ofHours` leaves Feb 29 out, as a Condition does. */
+  feb29Untested = false,
+): string {
   const { filters } = view;
   const hours = Array.from({ length: 24 }, (_, i) => i + 1);
   const days = Array.from({ length: 7 }, (_, i) => i);
@@ -82,6 +89,14 @@ export function statusSentence(view: StatusView, keptHours: number, ofHours: num
   }
   if (filters.tou !== null) {
     parts.push(summarise(filters.tou, TOU_LABELS, String, 'all TOU'));
+  }
+  const { condition } = view.filters;
+  if (condition) {
+    // One line, whatever a bundle named it. The name only: the count above is
+    // of the hours drawn, which with nothing pinned is every hour, as for any
+    // other filter named here.
+    parts.push(oneLine(`Condition: ${condition.name}`));
+    if (feb29Untested) parts.push('Feb 29 not tested');
   }
   const plural = view.cases.length === 1 ? '' : 's';
   parts.push(`${view.cases.length} case${plural}`);

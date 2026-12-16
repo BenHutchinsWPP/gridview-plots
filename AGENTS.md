@@ -524,6 +524,75 @@ columns. Asserted by `tests/test_hourly_csv.mjs`, `tests/test_browse.mjs`,
   span Cases. The Selected tab's switches leave it out and say so.
   Asserted by `tests/test_browse.mjs`.
 
+### Conditional filter
+
+A Condition is a Calculation whose formula is true/false (a comparison, `and`,
+`or`, `not`, or a bare x naming one), chosen in the rail's Conditional section.
+It keeps the hours in which it is true. It is read off the formula and never
+stored as a flag, so a bundle cannot make it disagree with its formula
+(`conditionsOf` in `src/calc/condition.ts`, asserted by
+`tests/test_calc_condition.mjs`).
+
+- **One set of hours for every Case.** The formula names its Cases itself, so it
+  picks one set of dates and every line and table keeps those dates, which
+  makes Cases comparable hour for hour. Rejected: testing each Case on its own
+  loads, which gives each Case different hours and a different count and needs a
+  series that follows the Case. The rail, figures, refusals and every download
+  with `#` lines say what it was tested on (`testedOn`); the status line gives
+  its name, and the chart pane's CSV, which states no filter, nothing. A **one-year** Condition applies by date to every year; a
+  **multi-year** one keeps nothing in a year it does not cover and names those
+  years. One whose own series start in different years is refused, since its
+  result would drop the other series' Case. Feb 29 is never kept (a Calculation
+  has none), so the status line counts a leap Case out of 8,760 and says so.
+  Asserted by `tests/test_condition_filter.mjs`, `tests/test_calc_condition.mjs`
+  and `tests/test_render_frame.mjs`.
+- **A Condition that cannot be worked out keeps nothing and says why**, never
+  every hour: a chart that silently lost its filter is a wrong chart. A
+  removed Case, a broken series, a side no longer true/false and a choice the
+  store no longer holds are refusals; true in no hour is its own message. An
+  all-zero mask says nothing on screen, so the line is refused
+  (`conditionRefusal`) and panes, figures, downloads and tab notes show the
+  reason. Asserted by `tests/test_condition_filter.mjs`.
+- **Everything but the rail reads `filtersNow()`.** The query holds the rail's
+  choices and an id (`RailFilters`), so what a Condition keeps cannot outlive
+  the tables and formula it was worked out from; `tsc` fails at a reader that
+  skips it. **Operands never see hour filters** (`NO_FILTERS`): a Condition is
+  tested over every hour, so it cannot depend on itself and the order of
+  filters does not matter. Asserted by `tests/test_condition_filter.mjs` (a text
+  assertion on `main.ts`).
+- **`condition.key` and the id never reach a row id or a saved colour.** They
+  are session counters, and `f=` in an id would orphan a pin on restore. They
+  join only `filtersKey`, the drawer's rebuild signature. Asserted by
+  `tests/test_condition_filter.mjs`.
+- **The choice is not saved in a bundle**, like every rail filter; the
+  Condition is, as a Calculation. A restore clears the choice before its first
+  render, because ids restart at `calc-1` and a kept id would name another
+  formula. Asserted by `tests/test_condition_filter.mjs`.
+- **A group pin narrowed by a stat while a Condition is on keeps the members it
+  had when pinned**: `filter` is `null` and its context entry's `condition` is
+  the Condition's name as text at pin time (so it needs no remap), and the
+  pin's sentence says so. An attribute, group-count or Case entry is tested over
+  every hour, so it keeps its filter and the pin its `f=` id. Cost: such a pin
+  does not follow a later list or table. **`condition` is wire format**: a build
+  that does not know it writes the entry back whole. Asserted by
+  `tests/test_pin_members.mjs`.
+- **The `# Condition:` line is wire format**: the hourly download and the
+  drawer's table CSV write it after `# Hours:` (formula, then each x), only when
+  a Condition is on, because a name alone cannot be checked later; the Hours
+  line carries the name and what it was tested on, so neither says the other.
+  Without one both files are byte for byte what they were. Every `#` line has its
+  line breaks flattened first (`guardCommentLine`): a name from a bundle could
+  otherwise start a new line with a formula. Asserted by `tests/test_hourly_csv.mjs`
+  and `tests/test_browse.mjs`. A Figure carries the hours sentence only
+  (`tests/test_figure.mjs`).
+- **`and`, `or`, `not` join the language in words** (`&&`, `||`, `!` are not
+  read). Each side must be true/false, tested again wherever the Condition is
+  used and on every Calculation under it, so editing an upstream `x1 > 5` to `x1`
+  refuses and names it. **A blank operand blanks the hour**, even where the
+  other side of an `or` is true; `and`/`or` stop at the side that settles them,
+  so `x2 != 0 and x1 / x2 > 5` is false, not blank, where x2 is 0. Asserted by
+  `tests/test_calc_expr.mjs` and `tests/test_calc_condition.mjs`.
+
 ### Module layout
 
 `src/main.ts` is the only module that holds mutable app state (Case store,

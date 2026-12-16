@@ -25,6 +25,10 @@ import { csvField, guardCell, guardCommentLine } from '../lookups/parse';
  * the dropdown's variable (the fallback for empty or mixed-kind tabs). */
 export interface BrowseCsvMeta {
   readonly hourFilter: string;
+  /** The Condition's formula and what each x is (`conditionLine`), or
+   * absent with none on: the file is then what it was without the feature.
+   * The Hours line names the Condition; this is what checks it. */
+  readonly condition?: string;
   readonly variable: string;
   readonly caseLabel: (caseId: string) => string;
 }
@@ -71,6 +75,7 @@ export function browseDescriptor(tab: BrowseTab, view: ViewState, meta: BrowseCs
     )}`,
     `# Variable: ${distinctFrom(order, (row) => tab.rows[row].variable || undefined, meta.variable || '(none)')}`,
     `# Hours: ${meta.hourFilter}`,
+    ...(meta.condition ? [`# Condition: ${meta.condition}`] : []),
   ];
 
   // Only filters that constrained something: applied by the row pass (their

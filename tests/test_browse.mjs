@@ -3949,6 +3949,35 @@ const interfaceTableIn = (data) => ({
   ok('the drawer CSV descriptor guards a segment after a comma');
 }
 
+// A Condition adds one `# Condition:` line after Hours; without one the file
+// is what it was. A name or formula holding a line break and `=` stays on its
+// own line and starts no formula.
+{
+  const tab = fakeTab([{ key: 'name', label: 'Name', kind: 'text' }], [['SAMPLE_A']]);
+  const meta = { hourFilter: 'all hours', variable: 'v', caseLabel: CASE_LABELS };
+  const plain = browseTableCsv(tab, NO_VIEW, meta);
+  assert.equal(browseTableCsv(tab, NO_VIEW, { ...meta, condition: '' }), plain);
+  assert.ok(!plain.includes('Condition'));
+  const withOne = browseTableCsv(tab, NO_VIEW, {
+    ...meta,
+    hourFilter: 'Condition: Hot (tested on Base 2030)',
+    condition: 'x1 > 5; x1 = Base · SAMPLE North · Load\r\n=HYPERLINK("x"), =2+2',
+  }).split('\n');
+  const at = withOne.findIndex((line) => line.startsWith('# Condition:'));
+  assert.equal(withOne[at - 1], '# Hours: Condition: Hot (tested on Base 2030)');
+  assert.equal(
+    withOne[at],
+    '# Condition: x1 > 5; x1 = Base · SAMPLE North · Load =HYPERLINK("x"), =2+2',
+  );
+  assert.equal(withOne[at + 1], '', 'the next line is the blank one, not a split-off line');
+  assert.equal(withOne.filter((line) => line.startsWith('# Condition:')).length, 1);
+  // The wiring: the root composes the line and the drawer hands it to the CSV.
+  const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  assert.match(source('src/main.ts'), /conditionLine: conditionLine\(conditionView\.detail\)/);
+  assert.match(source('src/ui/browse-drawer.ts'), /condition: latest\.conditionLine/);
+  ok('the drawer CSV states a Condition once, on one line, and is unchanged without one');
+}
+
 // ---------------------------------------------------------- the CSV export
 //
 // Full precision (a ratio as the ratio), and `#` provenance lines stating

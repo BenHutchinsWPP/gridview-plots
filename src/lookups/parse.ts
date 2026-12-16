@@ -75,15 +75,21 @@ export function guardCell(text: string): string {
   return GUARD_TRIGGER.test(text) ? `'${text}` : text;
 }
 
+/** `text` on one line. Every character some reader ends a line at: a text a
+ * bundle carries could otherwise start a new line of a file with a formula. */
+export function oneLine(text: string): string {
+  return text.replace(/[\n\v\f\r\u0085\u2028\u2029]+/g, ' ');
+}
+
 /** A `#` comment line, one guard per comma-separated segment after the first.
  * The line is written unquoted, so a spreadsheet splits it at commas and each
  * later segment is a cell of its own. Only a segment whose FIRST character is
  * a trigger is guarded: a leading space already keeps Excel and LibreOffice
  * from running the cell, so `, =x` stays as written and the common
  * `# Cases: A, B` line keeps its bytes. Once per line, never on a guarded
- * line. */
+ * line. Line breaks are flattened first. */
 export function guardCommentLine(line: string): string {
-  return line
+  return oneLine(line)
     .split(',')
     .map((segment, i) => (i === 0 ? segment : guardCell(segment)))
     .join(',');

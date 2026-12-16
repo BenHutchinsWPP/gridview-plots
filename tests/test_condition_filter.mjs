@@ -17,7 +17,7 @@
 // Run:  node tests/test_condition_filter.mjs
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import './test_loader.mjs';
 import './test_fixtures_uplot.mjs';
 import { installFakeDom, paneElements, frameOf } from './test_fixtures_dom.mjs';
@@ -820,6 +820,13 @@ ok('the root resolves at every reader, and a restore clears the choice before it
   // with `condition: null` would pass it, so none is written here.
   assert.doesNotMatch(main, /condition: null/);
   assert.match(main, /const operandContext = drawContextOf\(drawSource, \(\) => NO_FILTERS,/);
+});
+
+ok('no bundle or OPFS writer names the rail\u2019s Condition choice', () => {
+  const dir = new URL('../src/storage/', import.meta.url);
+  for (const file of readdirSync(dir).filter((name) => name.endsWith('.ts'))) {
+    assert.doesNotMatch(readFileSync(new URL(file, dir), 'utf8'), /conditionId/, file);
+  }
 });
 
 let failed = 0;

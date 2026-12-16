@@ -24,7 +24,7 @@ import './test_loader.mjs';
 import { installFakeDom, FakeElement } from './test_fixtures_dom.mjs';
 
 installFakeDom();
-const { composeConditionView, joinYears, CONDITION_INTRO } =
+const { composeConditionView, conditionLine, joinYears, CONDITION_INTRO } =
   await import('../src/ui/condition-view.ts');
 const { createFilterRail, NO_CONDITION_VIEW } = await import('../src/ui/filter-rail.ts');
 const { createCalculationStore } = await import('../src/calc/model.ts');
@@ -181,6 +181,20 @@ ok('the one on says its formula, each x, hours true, blanks and what it was test
   assert.equal(detail.leap, undefined, '2030 and 2035 are not leap years');
   assert.equal(detail.canEdit, true);
   assert.equal(detail.refusal, undefined);
+});
+
+ok('the CSV line is the formula and each x on one line; none, nothing', () => {
+  const { store, hot } = storeOf();
+  const { detail } = viewOf(store, hot.id, { result: resultOf(1, { 5: 1 }) });
+  assert.equal(conditionLine(detail), 'x1 > 50000; x1 = Base · North · Load (MW)');
+  assert.equal(conditionLine(null), '');
+  const refused = conditionLine({
+    formula: '',
+    xs: [{ x: 1, text: 'a\r\n=b' }],
+    refusal: 'no data',
+    canEdit: false,
+  });
+  assert.equal(refused, '(formula cannot be read); x1 = a =b; refused: no data');
 });
 
 ok('no blanks says nothing of blanks; a leap year loaded says Feb 29 is not tested', () => {

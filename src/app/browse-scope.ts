@@ -12,6 +12,7 @@ import {
   YEAR_SLOT_HOURS,
   type YearSpan,
 } from '../model/calendar';
+import { oneLine } from '../lookups/parse';
 import { normalize, setLabel } from '../model/date-range';
 import type { Filters, HourCondition } from '../model/types';
 
@@ -170,7 +171,7 @@ export function filtersLabel(filters: Filters): string {
     const { name, testedOn } = filters.condition;
     const tested = testedOn === '' ? '' : ` (tested on ${testedOn})`;
     // One line, whatever a bundle named it: this is a `#` line of a CSV.
-    parts.push(`Condition: ${name}${tested}`.replace(/[\r\n]+/g, ' '));
+    parts.push(oneLine(`Condition: ${name}${tested}`));
   }
   return parts.length === 0 ? 'all hours' : parts.join(' · ');
 }

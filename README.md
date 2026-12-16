@@ -27,6 +27,15 @@ axis, the **Years** filter keeps the years you want, and a pane's **Overlay
 years** lays each series' years over one Jan–Dec axis, each year a shade of
 the series' colour.
 
+A box plot pane can show each box as a **violin**: tick it in the pane's
+header to draw the shape of the values behind the quartiles.
+
+The left rail's **Conditional** filter keeps only the hours in which a
+true/false formula holds, such as an area's load above 50,000 MW and an
+interface's flow above 1,000 MW. Make one with "New condition…" (a Calculation
+whose formula uses comparisons with `and`, `or` and `not`); every chart, table
+and download then covers only those hours, the same dates in every Case.
+
 **Save** writes a `.gvmb` bundle of everything loaded, including groups and
 reference lists. **Load** restores one. Older `.gvap` and `.gvip` bundles also
 load. The browser keeps a copy of the session between visits, but the `.gvmb`

@@ -902,6 +902,58 @@ function calcSeries(id, name, unit, values, extra = {}) {
   ok('hourly files guard a series name in the header, the Series cell and the key lines');
 }
 
+// Every `#` line is one line: a descriptor, series name, note or refusal with a
+// line break in it stays on its line, and the text after the break starts no
+// formula. A Condition's line is written when the descriptor carries it and
+// the file is otherwise what it was.
+{
+  assert.equal(
+    guardCommentLine('# Condition: a\r\n=HYPERLINK("x")'),
+    '# Condition: a =HYPERLINK("x")',
+  );
+  assert.equal(guardCommentLine('# Condition: a\n,=b'), "# Condition: a ,'=b");
+  for (const code of [0x0a, 0x0b, 0x0c, 0x0d, 0x85, 0x2028, 0x2029]) {
+    const line = `# Condition: a${String.fromCharCode(code)}=b`;
+    assert.equal(guardCommentLine(line), '# Condition: a =b', `U+${code.toString(16)}`);
+  }
+  const entries = [
+    series('SAMPLE_A\n=cmd', plane(1), { facets: { caseLabel: 'Case\r\n=1' } }),
+    series('SAMPLE_B', null, { refusal: 'No hours\n=x' }),
+  ];
+  const plain = ['# Cases: Case 1', '# Hours: all hours'];
+  const withCondition = [
+    '# Cases: Case 1',
+    '# Hours: Condition: Hot\n=1 (tested on Base 2030)',
+    '# Condition: x1 > 5 and x2 > 1; x1 = Base · SAMPLE North · Load\n=HYPERLINK("x"),=2+2',
+  ];
+  for (const layout of ['wide', 'long']) {
+    const before = (await run(layout, entries, { descriptor: plain })).text;
+    const { text } = await run(layout, entries, {
+      descriptor: withCondition,
+      notes: ['note\n=1+1'],
+    });
+    const head = text.split('\n\n')[0].split('\n');
+    for (const line of head)
+      assert.ok(line.startsWith('#'), `${layout}: a line of the header is not a # line: ${line}`);
+    assert.equal(head.filter((line) => line.startsWith('# Condition:')).length, 1);
+    assert.ok(head.includes('# Hours: Condition: Hot =1 (tested on Base 2030)'), head.join('|'));
+    assert.ok(
+      head.includes(
+        '# Condition: x1 > 5 and x2 > 1; x1 = Base · SAMPLE North · Load =HYPERLINK("x"),\'=2+2',
+      ),
+      head.join('|'),
+    );
+    assert.ok(head.some((line) => line.startsWith('# Notes: note =1+1')));
+    assert.ok(!before.includes('Condition'), 'no Condition: no line, no word');
+    assert.equal(
+      text.split('\n\n')[1],
+      before.split('\n\n')[1],
+      `${layout}: the rows are the same bytes`,
+    );
+  }
+  ok('every # line is one line, and a Condition adds its one line and nothing else');
+}
+
 // A `#` line is written unquoted, so a spreadsheet splits it at commas: no cell
 // after the first may start with a trigger, and a segment that starts with a
 // space (already text to a spreadsheet) keeps its bytes.

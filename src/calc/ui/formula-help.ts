@@ -39,9 +39,10 @@ export const HELP_VALUES: readonly number[] = [600, 400, 250];
 
 const HELP_NOTES: readonly string[] = [
   'x1, x2, … are the series listed in the editor, in that order. Click or drag an x into the formula.',
-  'Done first to last: ( ), then ^, then * and /, then + and -, then comparisons (< <= > >= == !=), then not, then and, then or, then ? :. So not x1 > 5 is not (x1 > 5), and a or b and c is a or (b and c).',
-  'Write and, or, not in words, any letter case; && || ! are not read. Put not in parentheses after an operator or a minus: x1 > (not x2).',
+  'Done first to last: ( ), then ^, then * and /, then + and -, then comparisons (< <= > >= == !=), then not, then and, then or, then ? :. So not x1 > 5 is not (x1 > 5), and x1 or x2 and x3 is x1 or (x2 and x3).',
+  'Write and, or, not in words, any letter case; && || ! are not read. After an operator, put not in parentheses: x1 > (not x2).',
   'A comparison, and, or and not give 1 when they hold and 0 when they do not; any value but 0 counts as true.',
+  'A formula that gives 1 or 0 from a comparison, and, or or not can be turned on as the Conditional filter in the left rail, which keeps only the hours it gives 1.',
   'An hour with no value in a series it uses is blank, and so is a division by zero: blank, never 0.',
 ];
 

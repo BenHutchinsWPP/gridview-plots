@@ -117,6 +117,9 @@ export interface BrowseDrawerState {
   /** The hour filter the stats were computed under, as a sentence for the
    * CSV export's descriptor line. */
   readonly hourFilter: string;
+  /** The Condition's formula and its x's for the CSV descriptor
+   * (`conditionLine`); absent or empty with none on. */
+  readonly conditionLine?: string;
   /** The same hour filter as data: a grouped build stamps it on the filters
    * it freezes, which a narrowed pin is tested over from then on. */
   readonly filters: Filters;
@@ -395,6 +398,7 @@ export function createBrowseDrawer(
 
   const csvMeta = () => ({
     hourFilter: latest.hourFilter,
+    ...(latest.conditionLine ? { condition: latest.conditionLine } : {}),
     variable: shownVariables().variable,
     caseLabel: latest.caseLabel,
   });

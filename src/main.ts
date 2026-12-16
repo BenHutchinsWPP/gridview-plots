@@ -75,7 +75,7 @@ import { appendSizeOf, appendTableOf, createRetainGates, TABLE_KINDS } from './t
 import { createTableAttach } from './app/attach';
 import { createInventory, groupsInput } from './inventory/store';
 import { showContentsPanel } from './ui/contents-panel';
-import { composeConditionView } from './ui/condition-view';
+import { composeConditionView, conditionLine } from './ui/condition-view';
 import { createChrome, createSectionHost } from './ui/shell';
 import { createBrowseDrawer, type HourlyDownload } from './ui/browse-drawer';
 import { exportHourly } from './app/hourly-export';
@@ -372,24 +372,21 @@ function render(): void {
   charts.render(frame.charts);
   frame.settle();
   const filters = filtersNow();
-  shell.render(
-    query,
-    views.loadedSpans(),
-    views.loadedYears(),
-    composeConditionView({
-      store: calcStore,
-      engine: calcEngine,
-      conditionId: query.conditionId,
-      condition: filters.condition,
-      caseLabel: (caseId) => (views.hasCase(caseId) ? views.caseLabel(caseId) : undefined),
-      loadedYears: views.loadedYears(),
-      hasCases,
-    }),
-  );
+  const conditionView = composeConditionView({
+    store: calcStore,
+    engine: calcEngine,
+    conditionId: query.conditionId,
+    condition: filters.condition,
+    caseLabel: (caseId) => (views.hasCase(caseId) ? views.caseLabel(caseId) : undefined),
+    loadedYears: views.loadedYears(),
+    hasCases,
+  });
+  shell.render(query, views.loadedSpans(), views.loadedYears(), conditionView);
 
   const { browse: drawer } = frame;
   browseDrawer.render({
     ...drawer,
+    conditionLine: conditionLine(conditionView.detail),
     caseLabel: views.caseLabel,
     spanOfRow,
     selectedVariable: () => browseWiring.switches(drawer.signature).variable,

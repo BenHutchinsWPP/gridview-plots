@@ -108,4 +108,24 @@ check('a full selection reads as no constraint, an empty one as nothing', () => 
   assert.equal(summarise(new Set([1, 2, 3, 7]), [1, 2, 3, 4, 5, 6, 7], String, 'all'), '1–3, 7');
 });
 
+check('a Condition is named, one line, before the case count; none says nothing', () => {
+  const condition = { id: 'calc-1', name: 'SAMPLE hot\r\n=HYPERLINK("x")', testedOn: '' };
+  const said = parts(statusSentence(view({ condition }), 100, 8760));
+  assert.deepEqual(said.slice(-2), ['Condition: SAMPLE hot =HYPERLINK("x")', '1 case']);
+  assert.ok(!said.includes('Feb 29 not tested'));
+  assert.equal(
+    statusSentence(view({ condition: null }), 100, 8760),
+    statusSentence(view({}), 100, 8760),
+    'no Condition: the sentence it always was',
+  );
+  assert.ok(!statusSentence(view({}), 8760, 8760).includes('Condition'));
+});
+
+check('under a Condition Feb 29 is said when the whole leaves it out', () => {
+  const condition = { id: 'calc-1', name: 'Hot', testedOn: '' };
+  const said = parts(statusSentence(view({ condition }), 8760, 8760, true));
+  assert.equal(said[0], `${n(8760)} of ${n(8760)} h`);
+  assert.deepEqual(said.slice(-3), ['Condition: Hot', 'Feb 29 not tested', '1 case']);
+});
+
 console.log(`\n${checks} status sentence checks passed`);

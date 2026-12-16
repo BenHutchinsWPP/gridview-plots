@@ -50,6 +50,7 @@ const { weekdayOf, weekdaysOver } = await import('../src/model/date-range.ts');
 const { resolveDraws } = await import('../src/app/draw.ts');
 const { createSeriesPool } = await import('../src/series/pool.ts');
 const { rowKeyOf } = await import('../src/model/case-model.ts');
+const { filtersLabel } = await import('../src/app/browse-scope.ts');
 
 const checks = [];
 const ok = (name, fn) => checks.push([name, fn]);
@@ -348,6 +349,40 @@ ok(
         build([line({ values: leapHalf })], { hourFilter: 'Hour (HE): 13, 14', realHours: 8784 }),
       ),
       ['Hours shown: Hour (HE): 13, 14 (4,392 of 8,784 hours)'],
+    );
+  },
+);
+
+ok(
+  'the hours footnote names a Condition, one line, and a long name wraps inside the figure',
+  () => {
+    const name = `SAMPLE_${'NorthernGridHighLoad_'.repeat(8)}\r\n=HYPERLINK("x")`;
+    const hourFilter = filtersLabel({
+      years: null,
+      dates: null,
+      hoursOfDay: null,
+      daysOfWeek: null,
+      seasons: null,
+      tou: null,
+      condition: { name, testedOn: 'Base 2030' },
+    });
+    const values = nonLeap(flat(100));
+    for (let h = 0; h < H; h++) if (h % 24 < 12) values[h] = NaN;
+    const figure = build([line({ values })], { hourFilter });
+    const [note] = footnotes(figure);
+    assert.ok(note.startsWith('Hours shown: Condition: SAMPLE_NorthernGridHighLoad_'), note);
+    assert.ok(note.includes('=HYPERLINK("x") (tested on Base 2030) (4,380 of 8,760 hours)'), note);
+    assert.ok(!/[\r\n]/.test(note));
+    const drawn = svgTexts(figure.svg).filter((text) =>
+      /NorthernGrid|HYPERLINK|tested on/.test(text),
+    );
+    assert.ok(drawn.length >= 2, 'wrapped over several lines');
+    for (const text of drawn)
+      assert.ok(measureText(text, 7.5) <= FIGURE_SIZES.half.width * 72, text);
+    assert.deepEqual(
+      footnotes(build([line({ values })], { hourFilter: 'all hours' })),
+      ['Hours shown: 4,380 of 8,760 hours'],
+      'no Condition: the sentence it was',
     );
   },
 );

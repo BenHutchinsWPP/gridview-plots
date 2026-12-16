@@ -18,6 +18,7 @@ import { conditionsOf, countHours } from '../calc/condition';
 import type { CalcResult } from '../calc/engine';
 import { formulaNames, printFormula } from '../calc/expr';
 import type { CalculationStore, Operand } from '../calc/model';
+import { oneLine } from '../lookups/parse';
 import { isLeapYear, statedFirstYear } from '../model/calendar';
 import type { HourCondition } from '../model/types';
 
@@ -174,4 +175,17 @@ export function composeConditionView(host: ConditionViewHost): ConditionView {
     intro: entries.length === 0 ? CONDITION_INTRO : null,
     canCreate: host.hasCases,
   };
+}
+
+/** The Condition as a CSV's `# Condition:` text: its formula and what each x
+ * is, which a name alone cannot be checked against. The name and what it was
+ * tested on are in the Hours line. '' for none. One line: text from a bundle. */
+export function conditionLine(detail: ConditionDetail | null): string {
+  if (detail === null) return '';
+  const parts = [
+    detail.formula === '' ? '(formula cannot be read)' : detail.formula,
+    ...detail.xs.map(({ x, text }) => `x${x} = ${text}`),
+    ...(detail.refusal !== undefined ? [`refused: ${detail.refusal}`] : []),
+  ];
+  return oneLine(parts.join('; '));
 }

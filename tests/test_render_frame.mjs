@@ -323,6 +323,59 @@ function frameOf(over = {}) {
   assert.equal(status(['calc', 'leap'], cases, 8784), '8,784 of 8,784 h');
   ok('a line that skips Feb 29 counts 8,760, and the max stays a max');
 }
+{
+  // Under a Condition Feb 29 is never kept, so a leap Case reads out of 8,760
+  // as the rail does, and says so; with none on, the sentence is as before.
+  const condition = {
+    id: 'calc-1',
+    name: 'Hot',
+    testedOn: 'Base 2036',
+    span: { firstYear: 2036, numYears: 1 },
+    keep: new Uint8Array(H),
+    key: 'k',
+  };
+  const leap = () => ({ firstYear: 2036, numYears: 1 });
+  const said = (filters, spanOfCase, over = {}) =>
+    frameOf({ query: { ...QUERY, filters }, spanOfCase, ...over }).frame.status.split(' · ');
+  const under = said({ ...FILTERS, condition }, leap);
+  assert.equal(under[0], '100 of 8,760 h');
+  assert.ok(
+    under.includes('Condition: Hot') && under.includes('Feb 29 not tested'),
+    under.join('|'),
+  );
+  assert.equal(
+    said({ ...FILTERS, condition }, leap, { draws: [], pinnedIds: [] })[0],
+    '8,760 of 8,760 h',
+  );
+  const nonLeap = said({ ...FILTERS, condition }, () => ({ firstYear: 2035, numYears: 1 }));
+  assert.ok(nonLeap.includes('Condition: Hot') && !nonLeap.includes('Feb 29 not tested'));
+  assert.equal(said(FILTERS, leap)[0], '100 of 8,784 h', 'no Condition: today');
+  ok('the status sentence names a Condition and counts a leap Case without Feb 29');
+  // What every pane and its Figure count hours from, drawn or whole-year.
+  const years = leap();
+  const faceted = (name) =>
+    source(name, [], (draws) => draws.map((one) => ({ ...line(one.ref.id), facets: { years } })));
+  const charts = (filters) =>
+    frameOf({
+      query: { ...QUERY, filters },
+      spanOfCase: leap,
+      drawn: faceted('drawn'),
+      overview: faceted('overview'),
+    }).frame.charts;
+  for (const [filters, skips] of [
+    [{ ...FILTERS, condition }, true],
+    [FILTERS, undefined],
+  ]) {
+    const { series, overview, spanOf } = charts(filters);
+    assert.ok(series.length > 0 && overview().length > 0);
+    for (const entry of [...series, ...overview()]) {
+      assert.equal(entry.facets.years.skipsLeapDay, skips);
+      assert.equal(spanOf(entry).skipsLeapDay, skips);
+    }
+  }
+  assert.equal(years.skipsLeapDay, undefined, 'the line it came from is not written to');
+  ok('under a Condition every line a pane draws counts its leap year without Feb 29');
+}
 
 // ------------------------------------------------ a Calculation draw
 {

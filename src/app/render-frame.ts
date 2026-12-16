@@ -192,9 +192,24 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
   const capped = draws.length > 0 ? input.cap(draws.length) : null;
   // Resolved even when empty, and swept when capped: a render that draws
   // nothing frees every line buffer.
+  // A Condition never keeps Feb 29 (a Calculation has none), so every line
+  // under one counts a leap year as 8,760, as a Calculation's does. Said here
+  // once: each pane, its Figure and the status line count from a line's years.
+  const underCondition = query.filters.condition != null;
+  const counted = (entries: CaseSeries[]): CaseSeries[] =>
+    !underCondition
+      ? entries
+      : entries.map((entry) =>
+          entry.facets?.years
+            ? {
+                ...entry,
+                facets: { ...entry.facets, years: { ...entry.facets.years, skipsLeapDay: true } },
+              }
+            : entry,
+        );
   let series: CaseSeries[] = [];
   if (capped) input.drawn.sweep();
-  else series = input.drawn.resolve(draws);
+  else series = counted(input.drawn.resolve(draws));
   const lines = pinLines(
     input.pinnedIds,
     series,
@@ -223,9 +238,14 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
   // Resolved once and only when a pane asks: a year overview, or a time pane
   // that does not follow the dates.
   let wholeYearLines: CaseSeries[] | null = null;
-  const wholeYear = capped ? undefined : () => (wholeYearLines ??= input.overview.resolve(draws));
-  const spanOf = (line: CaseSeries): YearSpan =>
+  const wholeYear = capped
+    ? undefined
+    : () => (wholeYearLines ??= counted(input.overview.resolve(draws)));
+  const realSpanOf = (line: CaseSeries): YearSpan =>
     line.span ?? (line.spec?.caseId ? input.spanOfCase(line.spec.caseId) : YEARLESS);
+  const untested = (span: YearSpan): YearSpan =>
+    underCondition ? { ...span, skipsLeapDay: true } : span;
+  const spanOf = (line: CaseSeries): YearSpan => untested(realSpanOf(line));
   const charts: ChartsInput = {
     boxDims: query.boxDims,
     limits: input.limitLines(series),
@@ -248,8 +268,10 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
   for (const entry of series) keptHours = Math.max(keptHours, entry.n);
   const drawn = series.filter((entry) => entry.values !== null);
   const spans =
-    drawn.length > 0 ? drawn.map(spanOf) : query.cases.map((id) => input.spanOfCase(id));
-  const ofHours = mostRealHours(spans.length > 0 ? spans : [YEARLESS]);
+    drawn.length > 0 ? drawn.map(realSpanOf) : query.cases.map((id) => input.spanOfCase(id));
+  const countSpans = spans.length > 0 ? spans : [YEARLESS];
+  const ofHours = mostRealHours(countSpans.map(untested));
+  const feb29Untested = ofHours !== mostRealHours(countSpans);
 
   return {
     series,
@@ -260,7 +282,12 @@ export function computeFrame<B>(input: FrameInput<B>): Frame<B> {
       if (!wholeYearLines) input.overview.sweep();
     },
     browse: browseFrame(input),
-    status: statusSentence(query, series.length === 0 ? ofHours : keptHours, ofHours),
+    status: statusSentence(
+      query,
+      series.length === 0 ? ofHours : keptHours,
+      ofHours,
+      feb29Untested,
+    ),
   };
 }
 
