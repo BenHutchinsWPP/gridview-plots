@@ -385,7 +385,11 @@ ok('every K2 problem message, with its range', () => {
     ['abs()', 'abs takes one value.', { start: 0, end: 5 }],
     ['max(x1)', 'max takes two or more values.', { start: 0, end: 7 }],
     ['min()', 'min takes two or more values.', { start: 0, end: 5 }],
-    ['x1 < x2 < 3', 'Compare two things at a time; use ? : or parentheses.', { start: 8, end: 9 }],
+    [
+      'x1 < x2 < 3',
+      'Compare two things at a time; join them with and, as in x1 > 1 and x1 < 5.',
+      { start: 8, end: 9 },
+    ],
     ['2x1', 'Put an operator between 2 and x1; write 2 * x1, not 2x1.', { start: 0, end: 3 }],
     ['x1 x2', 'Put an operator between x1 and x2; write 2 * x1, not 2x1.', { start: 0, end: 5 }],
     ['(x1)(x2)', 'Put an operator between ) and (; write 2 * x1, not 2x1.', { start: 3, end: 5 }],
@@ -902,6 +906,11 @@ ok('ambiguous and missing and/or/not say what to write', () => {
     ['x1 and or x2', 'and needs a value after it.', 3, 6],
     ['(x1 and) or x2', 'and needs a value after it.', 4, 7],
     ['x1 not x2', 'not goes before a value; write x1 and not x2, not x1 not x2.', 3, 6],
+    ['(x1 not x2)', 'not goes before a value; write x1 and not x2, not x1 not x2.', 4, 7],
+    ['max(x1 not x2, 3)', 'not goes before a value; write x1 and not x2, not x1 not x2.', 7, 10],
+    ['x1 ? x2 not x3 : 4', 'not goes before a value; write x1 and not x2, not x1 not x2.', 8, 11],
+    ['AND(x1 > 5, x2 > 3)', 'Write and between the two, as in x1 > 5 and x2 > 3.', 0, 3],
+    ['Or(x1 > 5, x2 > 3)', 'Write or between the two, as in x1 > 5 or x2 > 3.', 0, 2],
   ];
   for (const [text, message, start, end] of cases) {
     const got = parseFormula(text, 2);
@@ -1010,6 +1019,21 @@ ok('and, or, not truth tables, results 1 or 0, any non-zero true', () => {
   assert.deepEqual(evaluateHour(tree('x1 > 5 and x2 > 3 ? 10 : 20'), [9, 4]), { value: 10 });
   void T;
   void F;
+});
+
+ok('a left side that is not finite is blank, whatever the right side is', () => {
+  for (const word of ['and', 'or']) {
+    const { tree } = parseFormula(`x1 ^ 2000 ${word} x2`, 2);
+    assert.deepEqual(evaluateHour(tree, [10, 1]), { blank: { kind: 'nonFinite' } }, word);
+  }
+});
+
+ok('a run of nots is refused by depth, and sibling nots are not', () => {
+  const run = parseFormula('not '.repeat(100000) + 'x1', 1);
+  assert.equal(run.tree, null);
+  assert.equal(run.problems[0].message, 'The formula nests too deep.');
+  const wide = parseFormula(`max(${Array(70).fill('not x1').join(', ')})`, 1);
+  assert.deepEqual(wide.problems, []);
 });
 
 ok('a blank operand is blank whatever the other side of and/or says', () => {

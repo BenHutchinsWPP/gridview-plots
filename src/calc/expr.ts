@@ -398,6 +398,10 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
 
   function parseTernary(): ExprNode {
     const cond = parseOr();
+    const after = peek();
+    if (after !== undefined && keywordIs(after, 'not')) {
+      fail(after.start, after.end, 'not goes before a value; write x1 and not x2, not x1 not x2.');
+    }
     const q = peek();
     if (q !== undefined && q.kind === '?') {
       p++;
@@ -461,7 +465,11 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
       const right = parseSum();
       const again = peek();
       if (again !== undefined && again.kind === 'op' && COMPARE_OPS.includes(again.op as string)) {
-        fail(again.start, again.end, 'Compare two things at a time; use ? : or parentheses.');
+        fail(
+          again.start,
+          again.end,
+          'Compare two things at a time; join them with and, as in x1 > 1 and x1 < 5.',
+        );
       }
       return { op: t.op as BinaryOp, a: left, b: right };
     }
@@ -545,6 +553,15 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
         }
         const before = tokens[p - 1];
         if (before !== undefined && before.kind === 'kw') return missingValue();
+        // The spreadsheet form, AND(a, b).
+        if (tokens[p + 1]?.kind === '(') {
+          const word = t.text.toLowerCase();
+          return fail(
+            t.start,
+            t.end,
+            `Write ${word} between the two, as in x1 > 5 ${word} x2 > 3.`,
+          );
+        }
         return fail(t.start, t.end, `${t.text} needs a value before it.`);
       }
       case '(': {
@@ -610,9 +627,6 @@ function parseTokens(text: string, tokens: readonly Token[]): ExprNode {
   const rest = peek();
   if (rest !== undefined) {
     if (rest.kind === ')') fail(rest.start, rest.end, 'This ) closes nothing.');
-    if (keywordIs(rest, 'not')) {
-      fail(rest.start, rest.end, 'not goes before a value; write x1 and not x2, not x1 not x2.');
-    }
     fail(rest.start, rest.end, notHere(rest.text));
   }
   return tree;
