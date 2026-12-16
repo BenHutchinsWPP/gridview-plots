@@ -284,6 +284,32 @@ function showPoints(self: uPlot, seriesIndex: number, from: number, to: number):
 }
 
 /**
+ * The lone hours of a series in the visible window, for the hours `showPoints`
+ * declined: a kept hour with a blank, or the end of the data, on both sides.
+ * Such an hour has no stroke, so a marker is the only thing that shows it.
+ * The neighbours are read from the whole data, so an hour whose neighbour is
+ * just outside the window is not lone. One pass; null, with no allocation,
+ * when there are none.
+ */
+function lonePoints(self: uPlot, seriesIndex: number, show: boolean): number[] | null {
+  if (show) return null;
+  const values = self.data[seriesIndex];
+  const { min, max } = self.scales.x;
+  if (min == null || max == null) return null;
+  const lo = Math.max(0, Math.ceil(min));
+  const hi = Math.min(values.length - 1, Math.floor(max));
+  let lone: number[] | null = null;
+  for (let i = lo; i <= hi; i++) {
+    if (values[i] == null) continue;
+    if ((i > 0 && values[i - 1] != null) || (i + 1 < values.length && values[i + 1] != null)) {
+      continue;
+    }
+    (lone ??= []).push(i);
+  }
+  return lone;
+}
+
+/**
  * A dot on each series' highest and lowest point in the VISIBLE window,
  * recomputed on every draw so a zoom re-marks what is on screen. A NULL in
  * `colors` means no markers (limit lines: their extremes are not readings).
@@ -769,7 +795,7 @@ export function createTimeAdapter(host: PaneHost): PaneAdapter {
           scale: scaleOf(s.unit),
           width: 1,
           dash: s.dashed ? PREVIEW_DASH : undefined,
-          points: { show: showPoints, size: 3 },
+          points: { show: showPoints, filter: lonePoints, size: 3 },
         })),
         ...limits.map((limit) => ({
           label: limit.name,
@@ -1314,7 +1340,7 @@ export function createStackedAdapter(host: PaneHost): PaneAdapter {
           scale: scaleOf(s.unit),
           width: 1.5,
           dash: s.dashed ? PREVIEW_DASH : undefined,
-          points: { show: showPoints, size: 3 },
+          points: { show: showPoints, filter: lonePoints, size: 3 },
         })),
       ];
       // Each column is a running sum, so without bands every fill would reach

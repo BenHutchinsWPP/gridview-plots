@@ -943,4 +943,81 @@ check('the box control group is the three controls, shown together', () => {
   assert.equal(elements.violin.parentElement.style.display, 'none');
 });
 
+// ------------------------------------------------------------- lone hours
+
+/** The hours a time or stacked pane marks on its first line, for a line of
+ * `values` (null = blank), in the visible window `[min, max]` when given. */
+function markedHours(type, values, window) {
+  plots.length = 0;
+  const base = spanLine('SAMPLE_LONE', 1);
+  const line = { ...base, values: Float32Array.from(values, (v) => (v === null ? NaN : v)) };
+  const pane = createPane(0, paneElements(), { rerender() {}, datesChange() {} }, REAL, type);
+  pane.render(frameOf([line], { spanOf: () => ({ firstYear: 2036, numYears: 1 }) }));
+  const plot = plots[plots.length - 1];
+  if (window) plot.scales.x = { min: window[0], max: window[1] };
+  else plot.scales.x = { min: 0, max: plot.data[1].length - 1 };
+  const { points } = plot.options.series[1];
+  const show = points.show(plot, 1, 0, plot.data[1].length - 1);
+  const idxs = points.filter(plot, 1, show);
+  return { show, idxs, plot };
+}
+
+/** A year of hours, each `null` unless kept by `keep`. */
+const keptWhere = (keep) => Array.from({ length: 8784 }, (_, h) => (keep(h) ? 5 : null));
+
+check('a lone hour beside a long run is marked, and only it', () => {
+  for (const type of ['time', 'stacked']) {
+    const { show, idxs, plot } = markedHours(
+      type,
+      keptWhere((h) => (h >= 100 && h < 1100) || h === 3000),
+    );
+    assert.equal(show, false, 'the run is too long for a marker per hour');
+    assert.deepEqual(idxs, [3000], type);
+    assert.equal(plot.options.series[1].points.show.name, 'showPoints');
+  }
+});
+
+check('runs only, above the legibility limit, mark nothing and allocate nothing', () => {
+  const { show, idxs } = markedHours(
+    'time',
+    keptWhere((h) => (h >= 100 && h < 1100) || (h >= 2000 && h < 2500)),
+  );
+  assert.equal(show, false);
+  assert.equal(idxs, null);
+});
+
+check('all-isolated hours still mark every one, through show', () => {
+  const { show, idxs } = markedHours(
+    'time',
+    keptWhere((h) => h % 24 === 0),
+  );
+  assert.equal(show, true);
+  assert.equal(idxs, null, 'show draws them all; the filter adds none');
+});
+
+check('the first and last hours of the data are lone when their one neighbour is blank', () => {
+  const { idxs } = markedHours(
+    'time',
+    keptWhere((h) => h === 0 || h === 8783 || (h >= 100 && h < 1100)),
+  );
+  assert.deepEqual(idxs, [0, 8783]);
+});
+
+check('a neighbour just outside the window keeps an hour from being lone', () => {
+  const values = keptWhere((h) => (h >= 100 && h < 1100) || h === 3000 || h === 3001);
+  assert.deepEqual(markedHours('time', values, [3001, 4000]).idxs, null, 'edge pair, 3000 out');
+  assert.deepEqual(markedHours('time', values, [3000, 4000]).idxs, null, 'a pair is no lone hour');
+  const lone = keptWhere((h) => (h >= 100 && h < 1100) || h === 3000);
+  assert.deepEqual(markedHours('time', lone, [3000, 4000]).idxs, [3000]);
+  assert.deepEqual(markedHours('time', lone, [3001, 4000]).idxs, null, 'out of the window');
+});
+
+check('a stacked pane keeps its fills and bands when it marks lone hours', () => {
+  const { plot } = markedHours(
+    'stacked',
+    keptWhere((h) => h === 5),
+  );
+  assert.ok(plot.options.series[1].fill, 'the fill stays');
+});
+
 console.log(`\n${passed} checks passed`);
