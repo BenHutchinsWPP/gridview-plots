@@ -53,8 +53,8 @@ import * as wideArea from './tables/area/wide';
 import * as busWide from './tables/bus/wide';
 import * as generatorWide from './tables/generator/wide';
 import * as interfacePool from './tables/interface/pool';
-import type { Filters } from './model/types';
-import { BOX_DIMS, type AreaQuery, type BoxDim } from './tables/area/types';
+import type { RailChange, RailFilters } from './model/types';
+import { BOX_DIMS, type AreaQuery, type BoxDim, type ResolvedQuery } from './tables/area/types';
 import {
   caseForName,
   caseLabel,
@@ -94,6 +94,7 @@ import { createDropLoad } from './app/drop-load';
 import { createNotesLedger } from './app/notes-ledger';
 import { readSessionReference } from './session/reference';
 import { createBrowseScopes, filtersLabel, identityOf } from './app/browse-scope';
+import { createFiltersNow } from './app/condition-filter';
 import { createRankMemo } from './kernels';
 import { resolveDraw, tableOfKind } from './app/draw';
 import { createCalculationEngine, NO_FILTERS } from './calc/engine';
@@ -198,7 +199,8 @@ let query: AreaQuery = Object.freeze({
     daysOfWeek: null,
     seasons: null,
     tou: null,
-  }) as Filters,
+  }) as RailFilters,
+  conditionId: null,
   boxDims: Object.freeze(['case', 'case', 'case', 'case']) as readonly BoxDim[],
 });
 
@@ -207,8 +209,10 @@ function setQuery(patch: Partial<AreaQuery>): void {
   render();
 }
 
-function setFilters(patch: Partial<Filters>): void {
-  setQuery({ filters: Object.freeze({ ...query.filters, ...patch }) });
+/** The one setter of the rail's choices, the Condition's (`conditionId`)
+ * among them, so clearing every filter is one change and one render. */
+function setFilters({ conditionId = query.conditionId, ...patch }: RailChange): void {
+  setQuery({ conditionId, filters: Object.freeze({ ...query.filters, ...patch }) });
 }
 
 /** A bus's BaseKV from the loaded BusList, or null: no list, no row, or a
@@ -270,6 +274,17 @@ const calcEngine = createCalculationEngine({
   caseLabel: views.caseLabel,
 });
 
+/** The hour filters with the chosen Condition resolved. Everything but the
+ * rail reads them here; `query.filters` holds choices only. */
+const filtersNow = createFiltersNow({
+  store: calcStore,
+  engine: calcEngine,
+  caseLabel: views.caseLabel,
+  filters: () => query.filters,
+  conditionId: () => query.conditionId,
+});
+const queryNow = (): ResolvedQuery => ({ ...query, filters: filtersNow() });
+
 /** What a draw reads from this module's state, through accessors so a removed
  * Case can never come back from a snapshot. */
 const drawSource: DrawSource = {
@@ -293,22 +308,18 @@ const drawSource: DrawSource = {
 };
 /** Operands resolve raw, through a scratch pool of their own. */
 const operandContext = drawContextOf(drawSource, () => NO_FILTERS, createScratchPool());
-const drawnSource = lineSourceOf(drawContextOf(drawSource, () => query.filters, drawLines));
+const drawnSource = lineSourceOf(drawContextOf(drawSource, filtersNow, drawLines));
 
 /** A year overview's lines: the drawn set again, dates cleared, into buffers
  * of its own so the drawn lines' contents never move. */
 const overviewLines = createSeriesPool();
 const overviewSource = lineSourceOf(
-  drawContextOf(
-    drawSource,
-    datesClearedOf(() => query.filters),
-    overviewLines,
-  ),
+  drawContextOf(drawSource, datesClearedOf(filtersNow), overviewLines),
 );
 
 /** The drawer's hourly download resolves through the same draw, into ONE
  * buffer set of its own: the drawn pool's keys and contents never move. */
-const exportContext = drawContextOf(drawSource, () => query.filters, createScratchPool());
+const exportContext = drawContextOf(drawSource, filtersNow, createScratchPool());
 
 /** Everything the drawer's rebuild signature and a narrowed pin's cache are
  * both keyed on, read now. */
@@ -338,7 +349,7 @@ function freshnessNow(): BrowseFreshness {
 function render(): void {
   const hasCases = caseStore.listCases().length > 0;
   const frame = computeFrame({
-    query,
+    query: queryNow(),
     cap: (lines) => seriesCapMessage(lines, [{ label: 'pinned row(s)', count: lines }]),
     draws: allBrowseDraws(),
     pinnedIds: browsePinned.map((entry) => entry.ref.id),
@@ -483,7 +494,7 @@ async function downloadHourly(download: HourlyDownload): Promise<void> {
         caseLabel: views.caseLabel,
         caseNames: views.caseNames,
         get filters() {
-          return query.filters;
+          return filtersNow();
         },
         narrowedMembers: exportContext.narrowedMembers,
         spanOfRow,
@@ -819,6 +830,9 @@ function restoreView(
   loaded: RestoredBundle,
   made: readonly { id: string; name: string }[],
 ): readonly string[] {
+  // Before anything here renders: the ids below are minted afresh, so a kept
+  // choice would name another study's formula.
+  query = Object.freeze({ ...query, conditionId: null });
   // Ids restart at calc-1 on every restore: a plane cached under the last
   // study's calc-1 must never answer for this one's.
   for (const calc of calcStore.list()) calcEngine.forget(calc.id);
@@ -878,7 +892,8 @@ const calculations = createCalculations({
   store: calcStore,
   engine: calcEngine,
   hasCases: () => anyCaseHoldsTable(caseStore.listCases()),
-  filters: () => query.filters,
+  filters: filtersNow,
+  conditionId: () => query.conditionId,
   pinned: () => browsePinned,
   replacePins: (entries, rescaled) => browseDrawer.replacePins(entries, rescaled),
   notice: (text) => browseDrawer.showNotice(text === null ? null : { tabId: CALC_TAB_ID, text }),
@@ -895,7 +910,7 @@ const calculations = createCalculations({
           return browseWiring.operandCatalog();
         },
         units: unitChoices(),
-        filters: () => query.filters,
+        filters: filtersNow,
         caseLabel: views.caseLabel,
         spanOf: (operand) =>
           'calculation' in operand
@@ -925,7 +940,7 @@ const browseWiring = createBrowseWiring({
   scratch: createScratch(YEAR_SLOT_HOURS),
   // Kept so a drop ranks only its own rows.
   ranks: createRankMemo(),
-  query: () => query,
+  query: queryNow,
   pinRevision: () => freshnessKey(freshnessNow()),
   areaMemberships,
   generatorMemberships,
@@ -993,7 +1008,7 @@ const section = mountSection(sectionRoot, {
   onFigure: (capture, shown) =>
     openFigureDialog({
       capture,
-      hourFilter: filtersLabel(figureFilters(query.filters, shown)),
+      hourFilter: filtersLabel(figureFilters(filtersNow(), shown)),
     }),
 });
 const shell = section.rail;

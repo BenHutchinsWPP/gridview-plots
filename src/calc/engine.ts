@@ -20,6 +20,7 @@ import {
   YEAR_SLOT_HOURS,
   buildCalendar,
   buildMask,
+  conditionRefusal,
   FEB_29_HOUR,
   statedFirstYear,
 } from '../model/calendar';
@@ -46,6 +47,7 @@ export const NO_FILTERS: Filters = Object.freeze({
   daysOfWeek: null,
   seasons: null,
   tou: null,
+  condition: null,
 });
 
 export interface OperandLine {
@@ -522,6 +524,8 @@ export function calculationLine(
     );
   }
   if (!result.ok) return refusedSeries(options, calc.name, result.refusal, buffers, calc.unit);
+  const unkept = conditionRefusal(filters.condition, result.span);
+  if (unkept !== undefined) return refusedSeries(options, calc.name, unkept, buffers, calc.unit);
 
   // The plane is shared by every reader: the line works on a copy. Buffers
   // shorter than the plane are a caller's error, never a silent truncation.

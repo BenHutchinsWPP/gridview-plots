@@ -19,7 +19,7 @@
 //                                    the sign bit of a JS int, so read it
 //                                    with `>>>`.
 
-import type { Filters, HoursPresent, TouCodes } from './types';
+import type { Filters, HourCondition, HoursPresent, TouCodes } from './types';
 
 // Every year occupies a fixed leap-calendar slot, so the same date is the
 // same index in every year and Cases of different years line up hour for hour.
@@ -288,6 +288,53 @@ export function realHoursSeen(
 }
 
 /**
+ * Where `year`'s slot starts in a Condition's `keep`, or -1 where it does not
+ * cover the year. A one-year Condition applies by date to every year, as every
+ * other date alignment does; a multi-year one answers only for its own years.
+ */
+function conditionSlot(condition: HourCondition, year: number): number {
+  if (condition.span.numYears === 1) return 0;
+  const offset = year - condition.span.firstYear;
+  return offset >= 0 && offset < condition.span.numYears ? offset * YEAR_SLOT_HOURS : -1;
+}
+
+/**
+ * Why a Condition leaves a line or table over `span` no hour at all, or
+ * undefined when it keeps some. An all-zero mask says nothing on screen, so
+ * whatever is drawn or listed under one states this instead. `span` null is
+ * years unknown: only a reason that holds for every year is given.
+ */
+export function conditionRefusal(
+  condition: HourCondition | null | undefined,
+  span: YearSpan | null,
+): string | undefined {
+  if (!condition) return undefined;
+  const { name, keep, testedOn } = condition;
+  if (condition.refusal !== undefined) return `Condition ${name}: ${condition.refusal}`;
+  const tested = testedOn === '' ? '' : ` (tested on ${testedOn})`;
+  const none = (held: Uint8Array) =>
+    held.includes(0) ? 'is true in no hour' : 'has no data to test';
+  if (!keep.includes(1)) return `${name} ${none(keep)}${tested}.`;
+  if (span === null) return undefined;
+  const covered: number[] = [];
+  let untested = true;
+  for (let year = span.firstYear; year < span.firstYear + span.numYears; year++) {
+    const start = conditionSlot(condition, year);
+    if (start < 0) continue;
+    const slot = keep.subarray(start, start + YEAR_SLOT_HOURS);
+    if (slot.includes(1)) return undefined;
+    if (slot.includes(0)) untested = false;
+    covered.push(year);
+  }
+  const years = (first: number, last: number) => (first === last ? `${first}` : `${first}–${last}`);
+  return covered.length === 0
+    ? `${name} does not cover ${years(span.firstYear, span.firstYear + span.numYears - 1)}${tested}.`
+    : `${name} ${untested ? 'has no data to test in' : 'is true in no hour of'} ` +
+        `${years(covered[0], covered[covered.length - 1])}${tested}` +
+        (covered.length < span.numYears ? ', and does not cover the other years.' : '.');
+}
+
+/**
  * Keep-mask over the calendar (1 = keep); `null` in a Filters field means no
  * constraint. Pass `out` to reuse a buffer. Callers pass THIS table's own
  * span calendar and TOU codes, never a shared calendar: two vintages
@@ -321,6 +368,18 @@ export function buildMask(
     else if (seasons !== null && !seasons.has(SEASON_NAMES[getSeason(entry)])) keep = 0;
     else if (tou !== null && !tou.has(TOU_LABELS[touBitmap[h]])) keep = 0;
     mask[h] = keep;
+  }
+  // Last, and only ever clearing: the Condition joins the others by "and".
+  // Loose `null` check: a caller with no Condition may leave the field out.
+  const { condition } = filters;
+  if (condition != null) {
+    for (let start = 0; start < calendar.length; start += YEAR_SLOT_HOURS) {
+      const from = conditionSlot(condition, getYear(calendar[start]));
+      const end = Math.min(start + YEAR_SLOT_HOURS, calendar.length);
+      for (let h = start; h < end; h++) {
+        if (from < 0 || condition.keep[from + h - start] !== 1) mask[h] = 0;
+      }
+    }
   }
   return mask;
 }

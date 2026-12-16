@@ -8,6 +8,8 @@
 //
 //   * **Delete is refused by the store, said on the tab's notes line.** A
 //     Calculation another one reads cannot go; the reason names who reads it.
+//   * **So is deleting the Condition that is on**: its hours would go with it,
+//     and every line under it.
 //   * **Both pin variants of a Calculation go with it** (`p.u.` and own),
 //     since either would draw a line from nothing.
 //   * **A pin's row id never changes with a definition**, so a rename or a
@@ -46,6 +48,8 @@ export interface CalculationsHost {
   engine: CalculationEngine;
   hasCases(): boolean;
   filters(): Filters;
+  /** The Calculation chosen as the Condition, or null. */
+  conditionId(): string | null;
   pinned(): readonly SelectionEntry[];
   /** The drawer's `replacePins`. */
   replacePins(entries: readonly SelectionEntry[], rescaled: boolean): void;
@@ -133,6 +137,10 @@ export function createCalculations(host: CalculationsHost): Calculations {
     const id = ref && calcIdOf(ref);
     const calc = id === undefined ? undefined : store.get(id);
     if (id === undefined || !calc) return;
+    if (id === host.conditionId()) {
+      host.notice('It is the Conditional filter now. Clear the filter first.');
+      return;
+    }
     const outcome = store.remove(id);
     if ('refused' in outcome) {
       host.notice(outcome.refused);

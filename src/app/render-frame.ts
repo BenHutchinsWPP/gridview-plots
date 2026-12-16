@@ -13,7 +13,7 @@
 import { mostRealHours, YEARLESS, type YearSpan } from '../model/calendar';
 import type { Filters } from '../model/types';
 import type { SeriesPool } from '../series/pool';
-import type { AreaQuery, BoxDim } from '../tables/area/types';
+import type { BoxDim, ResolvedQuery } from '../tables/area/types';
 import { pinLines, type PinLine } from '../ui/browse-model';
 import type { BoxGroup, CaseSeries, ChartsInput, DrawnLimit } from '../ui/charts';
 import { statusSentence } from '../ui/status-sentence';
@@ -137,7 +137,8 @@ export function freshnessKey(freshness: BrowseFreshness): string {
 }
 
 export interface FrameInput<B> {
-  query: AreaQuery;
+  /** Its filters resolved by `filtersNow`, never the rail's stored choices. */
+  query: ResolvedQuery;
   /** The refusal a drawn set of this many lines gets, or null when it fits:
    * the charts' own cap (`seriesCapMessage`), stated where they are wired. */
   cap(lines: number): string | null;

@@ -309,7 +309,7 @@ ok('a loop, a missing and an unreadable Calculation are reasons, never throws', 
 
 // -------------------------------------------------------------------- hours
 
-ok('keep is 1 exactly where the plane is finite and non-zero, against a per-hour oracle', () => {
+ok('keep is 1 where true, 0 where false and 2 where blank, against a per-hour oracle', () => {
   const ctx = makeCtx();
   put(ctx, 'base', 1, 2, (h) => (h * 7919) % 100000);
   put(ctx, 'base', 2, 2, (h) => (h % 11 === 0 ? NaN : h % 5));
@@ -323,10 +323,10 @@ ok('keep is 1 exactly where the plane is finite and non-zero, against a per-hour
   for (let h = 0; h < 2 * H; h++) {
     const a = (h * 7919) % 100000;
     const b = h % 11 === 0 ? NaN : h % 5;
-    let want = 0;
+    let want = 2;
     if (!isFeb29(h) && !Number.isNaN(b)) want = a > 50000 || b > 3 ? 1 : 0;
     assert.equal(cond.keep[h], want, `hour ${h}`);
-    ones += want;
+    if (want === 1) ones++;
   }
   assert.ok(ones > 1000 && ones < 2 * 8760, 'the oracle is not trivial');
   const counts = countHours(result.plane, result.span);

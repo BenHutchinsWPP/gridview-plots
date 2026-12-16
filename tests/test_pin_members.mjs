@@ -11,6 +11,8 @@
 //   * A Case-column filter is never tested again.
 //   * A filter that cannot be tested draws the saved members and says why;
 //     only a pin with no saved filter at all draws the whole bucket.
+//   * Under a Condition only a filter that depends on the hours is frozen to
+//     the pin's members, and the pin says so; an attribute filter stays live.
 //   * `passing` is cached until the host's revision moves, keyed on the
 //     hours among the rest.
 
@@ -18,8 +20,17 @@ import assert from 'node:assert/strict';
 import './test_loader.mjs';
 
 const { pinMembers, PIN_MISSING } = await import('../src/app/pin-members.ts');
-const { carryFilterContext, keptRowKeys, browseJoinKey, visibleRows, withRowId } =
-  await import('../src/ui/browse-model.ts');
+const {
+  carryFilterContext,
+  keptRowKeys,
+  browseJoinKey,
+  pinnedConstraint,
+  restorePins,
+  savePins,
+  visibleRows,
+  withRowId,
+} = await import('../src/ui/browse-model.ts');
+const { pinFilters } = await import('../src/app/draw.ts');
 const { filtersKey, filtersLabel } = await import('../src/app/browse-scope.ts');
 const { SLOT_MONTH_STARTS, SLOT_MONTH_LENGTHS } = await import('../src/model/calendar.ts');
 
@@ -540,6 +551,114 @@ ok('a narrowing by a list attribute alone, pinned under July, is tested over eve
   assert.deepEqual(members(pin, h), ['SAMPLE_GEN_1', 'SAMPLE_GEN_3']);
   assert.equal(filtersKey(h.calls[0].view.hours), filtersKey(EVERY));
   assert.equal(h.calls[0].view.caseName, 'SAMPLE_CASE_A', 'in the pin’s own Case');
+});
+
+// ------------------------------------------------------- under a Condition
+
+const HOT = {
+  ...EVERY,
+  condition: {
+    id: 'calc-1',
+    name: 'Hot',
+    testedOn: 'SAMPLE_CASE_A 2030',
+    span: { firstYear: 2030, numYears: 1 },
+    keep: new Uint8Array(8784).fill(1),
+    key: 't1',
+  },
+};
+const AREA_1 = { kind: 'values', values: ['SAMPLE_AREA_1'] };
+const FROZEN = 'was chosen under Condition Hot: drawn with the members it was pinned with.';
+const NAMES = { nameOf: () => 'SAMPLE_CASE_A', labelOfName: (name) => name };
+
+ok('a stat filter pinned under a Condition freezes the pin; an attribute beside it stays', () => {
+  const w = world();
+  const filters = { 'list.Area Name': AREA_1, 'stat.max': atLeast(50) };
+  const pin = freeze(w, { filters, shown: HOT });
+  const entry = (key) => pin.filterContext.find((one) => one.key === key);
+  assert.equal(entry('stat.max').filter, null);
+  assert.equal(entry('stat.max').condition, 'Hot');
+  assert.equal(entry('stat.max').chosenOn.hours, undefined, 'the Condition is in no saved hours');
+  assert.deepEqual(entry('list.Area Name').filter, AREA_1);
+  assert.equal('condition' in entry('list.Area Name'), false);
+  assert.match(pin.id, /\| m=/);
+  // The bucket grows by a unit that passes both: a frozen pin does not take it.
+  w.buckets.get(`generator|${BUCKET}`).push('SAMPLE_GEN_4');
+  w.max[`${ENERGY}|false|*`].SAMPLE_GEN_4 = 600;
+  w.attrs['list.Area Name'].SAMPLE_GEN_4 = 'SAMPLE_AREA_1';
+  const result = pinMembers(pin, host(w));
+  assert.deepEqual(result, {
+    members: ['SAMPLE_GEN_1'],
+    fallback: `Max ≥ 50 ${FROZEN}`,
+    entry: pin.filterContext.findIndex((one) => one.key === 'stat.max'),
+  });
+});
+
+ok('an attribute filter alone under a Condition keeps its id and stays live', () => {
+  const w = world();
+  const filters = { 'list.Area Name': AREA_1 };
+  const pin = freeze(w, { filters, shown: HOT });
+  assert.equal(pin.id, freeze(w, { filters }).id, 'the id it has with no Condition on');
+  assert.match(pin.id, /\| f=/);
+  w.buckets.get(`generator|${BUCKET}`).push('SAMPLE_GEN_4');
+  w.attrs['list.Area Name'].SAMPLE_GEN_4 = 'SAMPLE_AREA_1';
+  assert.deepEqual(members(pin, host(w)), ['SAMPLE_GEN_1', 'SAMPLE_GEN_3', 'SAMPLE_GEN_4']);
+});
+
+ok('two stat filters under a Condition both say it, and neither claims all hours', () => {
+  const w = world();
+  // The Hours column is stamped like a stat, so it is frozen like one.
+  w.columns.add('stat.n');
+  const pin = freeze(w, { filters: { 'stat.max': atLeast(50) }, shown: HOT });
+  const [max] = pin.filterContext;
+  const two = { ...pin, filterContext: [max, { ...max, key: 'stat.n', label: 'Hours' }] };
+  const told = (shown) => pinFilters(two, pinMembers(two, host(w)), NAMES, shown);
+  assert.deepEqual(told(HOT), [
+    { label: `Max ≥ 50 ${FROZEN}`, constraint: '' },
+    { label: 'Hours', constraint: '≥ 50 (chosen under Condition Hot)' },
+  ]);
+  assert.equal(
+    told(JULY)[1].constraint,
+    '≥ 50 (chosen over all hours, under Condition Hot)',
+    'the other hours still differ from the ones shown',
+  );
+  const frozen = freeze(w, {
+    filters: { 'stat.max': atLeast(50), 'stat.n': atLeast(0) },
+    shown: HOT,
+  });
+  for (const entry of frozen.filterContext) {
+    assert.equal(entry.filter, null, entry.key);
+    assert.equal(entry.condition, 'Hot', entry.key);
+  }
+});
+
+ok('a restore then a save keeps `condition`; anything but text is ignored', () => {
+  const w = world();
+  const pin = freeze(w, { filters: { 'stat.max': atLeast(50) }, shown: HOT });
+  const trip = (ref) => {
+    const saved = JSON.parse(JSON.stringify(savePins([{ ref, color: '#123456' }], ['c1'])));
+    const restored = restorePins(saved, [{ id: 'c1', name: 'SAMPLE_CASE_A' }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(savePins(restored, ['c1']))), saved);
+    return restored[0].ref;
+  };
+  const back = trip(pin);
+  assert.equal(back.id, pin.id);
+  assert.equal(back.filterContext[0].condition, 'Hot');
+  assert.equal(pinMembers(back, host(w)).fallback, `Max ≥ 50 ${FROZEN}`);
+  for (const bad of [7, null, {}, ['Hot'], true]) {
+    const odd = trip({ ...pin, filterContext: [{ ...pin.filterContext[0], condition: bad }] });
+    assert.match(pinMembers(odd, host(w)).fallback, /saved filter could not be read/);
+    assert.doesNotMatch(pinnedConstraint(odd.filterContext[0], odd, NAMES, HOT), /Condition/);
+  }
+});
+
+ok('a pin frozen with no Condition does not move when one is turned on', () => {
+  const w = world();
+  const pin = freeze(w, { filters: { 'stat.max': atLeast(50) } });
+  assert.deepEqual(pinMembers(pin, host(w)), { members: ['SAMPLE_GEN_1', 'SAMPLE_GEN_2'] });
+  assert.equal(
+    pinnedConstraint(pin.filterContext[0], pin, NAMES, HOT),
+    '≥ 50 (chosen over all hours)',
+  );
 });
 
 console.log(`\n${passed} checks passed.`);

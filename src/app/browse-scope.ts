@@ -4,9 +4,16 @@
 // cases, under the hour filter. The same arithmetic for every kind, generic
 // over the kind's row type so this module never learns what it holds.
 
-import { buildCalendar, buildMask, DAY_NAMES, YEAR_SLOT_HOURS } from '../model/calendar';
+import {
+  buildCalendar,
+  buildMask,
+  conditionRefusal,
+  DAY_NAMES,
+  YEAR_SLOT_HOURS,
+  type YearSpan,
+} from '../model/calendar';
 import { normalize, setLabel } from '../model/date-range';
-import type { Filters } from '../model/types';
+import type { Filters, HourCondition } from '../model/types';
 
 /** What every kind's row already is, and all this scoping needs. */
 export interface BrowseKindRow {
@@ -70,7 +77,11 @@ export function identityOf(value: object): number {
   return id;
 }
 
-/** The hour filters as a stable string, for the rebuild signature. */
+/** The hour filters as a stable string, for the rebuild signature. The
+ * Condition's term is written only when one is set, and reaches no row id:
+ * its result key counts up through a session, so an id holding it would
+ * orphan every pin and saved colour. `chosenHoursOf` therefore never writes
+ * the Condition and `filtersOfChosen` never returns one. */
 export function filtersKey(filters: Filters): string {
   const part = (set: ReadonlySet<number | string> | null): string =>
     set === null ? '*' : [...set].map(String).sort().join('+');
@@ -82,6 +93,7 @@ export function filtersKey(filters: Filters): string {
     part(filters.daysOfWeek),
     part(filters.seasons),
     part(filters.tou),
+    ...(filters.condition ? [filters.condition.id, filters.condition.key] : []),
   ].join('/');
 }
 
@@ -128,6 +140,7 @@ export function filtersOfChosen(hours: ChosenHours | undefined): Filters {
     daysOfWeek: hours?.daysOfWeek ? new Set(hours.daysOfWeek) : null,
     seasons: hours?.seasons ? new Set(hours.seasons) : null,
     tou: hours?.tou ? new Set(hours.tou) : null,
+    condition: null,
   };
 }
 
@@ -153,7 +166,28 @@ export function filtersLabel(filters: Filters): string {
   if (seasons) parts.push(`Season: ${seasons}`);
   const tou = words(filters.tou);
   if (tou) parts.push(`TOU: ${tou}`);
+  if (filters.condition) {
+    const { name, testedOn } = filters.condition;
+    const tested = testedOn === '' ? '' : ` (tested on ${testedOn})`;
+    // One line, whatever a bundle named it: this is a `#` line of a CSV.
+    parts.push(`Condition: ${name}${tested}`.replace(/[\r\n]+/g, ' '));
+  }
   return parts.length === 0 ? 'all hours' : parts.join(' · ');
+}
+
+/** Why the Condition empties some of a tab's tables, each reason once: their
+ * rows drop out of the tab, so its notes line is where this is said. */
+export function conditionNotes(
+  condition: HourCondition | null | undefined,
+  spans: readonly (YearSpan | null)[],
+): string[] {
+  if (!condition) return [];
+  const notes = new Set<string>();
+  for (const span of spans) {
+    const why = conditionRefusal(condition, span);
+    if (why !== undefined) notes.add(why);
+  }
+  return [...notes];
 }
 
 export interface BrowseScopes {

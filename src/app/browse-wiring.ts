@@ -20,7 +20,8 @@ import type { RankMemo } from '../kernels';
 import type { LookupTable, LookupVariant } from '../lookups/types';
 import { CASE_GROUP_BY } from '../series/model';
 import type { RangeLimits } from '../series/range';
-import type { AreaQuery } from '../tables/area/types';
+import { spanOfTable } from '../model/calendar';
+import type { ResolvedQuery } from '../tables/area/types';
 import { areasIn, groupingNames } from '../tables/area/groupings';
 import { combinesAcrossAreas, groupsRefusal as areaGroupsRefusal } from '../tables/area/rules';
 import { buildAreaTab, declareAreaTabs } from '../tables/area/ui/browse';
@@ -96,6 +97,7 @@ import {
   type VariableSwitch,
 } from '../ui/browse-retarget';
 import {
+  conditionNotes,
   createBrowseScopes,
   identityOf,
   type BrowseKindRow,
@@ -278,6 +280,27 @@ const PICK_KINDS: readonly PickKind[] = [
 
 const GROUPS_SUFFIX = '-groups';
 
+/** A kind's tab whose builds say why the Condition leaves its tables no hour.
+ * The Calculations tab says its own, over its results' years. */
+function withConditionNotes(
+  tab: DeclaredTab<BrowseTabSource['build']>,
+  condition: ResolvedQuery['filters']['condition'],
+): DeclaredTab<BrowseTabSource['build']> {
+  if (!condition || tab.id === CALC_TAB_ID) return tab;
+  const said = conditionNotes(
+    condition,
+    (tab.scope.tables as readonly { data: unknown }[]).map((table) => spanOfTable(table.data)),
+  );
+  if (said.length === 0) return tab;
+  return {
+    ...tab,
+    build: (...args) => {
+      const built = tab.build(...args);
+      return { ...built, notes: [...said, ...built.notes] };
+    },
+  };
+}
+
 export interface BrowseWiringHost {
   views: CaseViews;
   /** The drawer's per-kind variable memory and the scoping over it. */
@@ -287,7 +310,8 @@ export interface BrowseWiringHost {
   scratch: Float32Array;
   /** Every tab's ranking, kept per cube while its mask and rows hold still. */
   ranks: RankMemo;
-  query(): AreaQuery;
+  /** Its filters resolved by `filtersNow`, never the rail's stored choices. */
+  query(): ResolvedQuery;
   /** Moves with everything a narrowed pin's members depend on and the
    * wiring cannot see: the group maps, limits, lists, Cases and every loaded
    * table (`freshnessKey`, the terms the drawer's own signature is built from). */
@@ -784,10 +808,11 @@ export function createBrowseWiring(host: BrowseWiringHost) {
       ...declareInterfaceTabs(iface, ifaceGroups, browseScratch, browseRanks, host.interfaceRange),
       host.calculationTab(),
     ];
+    const noted = declared.map((tab) => withConditionNotes(tab, filters.condition));
     // The strip shows each kind and its groups as one tab, so each side names
     // the other; the kinds' own declarations keep their ids and labels.
     return pairTabs(
-      declared,
+      noted,
       PAIRED_TABS,
       (id) => TAB_OFFERS[id] !== undefined,
       (groupsId, variable) => browse.offered(groupsId, variable),

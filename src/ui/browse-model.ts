@@ -161,6 +161,13 @@ export function readableEntry(entry: unknown): entry is FilterContextEntry {
   );
 }
 
+/** The Condition an entry was chosen under, when that is why it cannot be
+ * tested again. Read, not trusted: a bundle's `condition` may be anything. */
+export function chosenUnder(entry: unknown): string | undefined {
+  const name = entryOf(entry)?.condition as unknown;
+  return typeof name === 'string' && !readableEntry(entry) ? name : undefined;
+}
+
 /** A saved member list: entities only, else undefined. */
 export function readMembers(value: unknown): (string | number)[] | undefined {
   return Array.isArray(value) &&
@@ -1210,6 +1217,10 @@ export interface FilterContextEntry {
    * "% of range"; `hours` only when an hour filter was set, absent meaning
    * every hour. */
   readonly chosenOn?: ChosenOn;
+  /** The Condition's name when the filter was chosen with one on, as text, so
+   * it needs no remap. Its `filter` is then `null`: the hours it was tested
+   * over are not saved, so the pin draws the members it was pinned with. */
+  readonly condition?: string;
 }
 
 export interface ChosenOn {
@@ -1371,10 +1382,15 @@ export function pinnedConstraint(
   }
   // An entry an older build stamped carries no filter, and its hours were
   // never recorded, so nothing is said about them.
+  const under = chosenUnder(entry);
   if (shown && entry.filter !== undefined) {
     const hours = filtersOfChosen(chosen.hours);
-    if (filtersKey(hours) !== filtersKey(shown)) parts.push(`over ${filtersLabel(hours)}`);
+    // An entry that names its own Condition is compared on the rail's other
+    // filters, or it would read "over all hours, under Condition …".
+    const now = under === undefined ? shown : { ...shown, condition: null };
+    if (filtersKey(hours) !== filtersKey(now)) parts.push(`over ${filtersLabel(hours)}`);
   }
+  if (under !== undefined) parts.push(`under Condition ${under}`);
   return parts.length === 0 ? entry.constraint : `${entry.constraint} (chosen ${parts.join(', ')})`;
 }
 
@@ -1543,8 +1559,13 @@ export function carryFilterContext(
       ...(row.perUnit ? { perUnit: true as const } : {}),
       ...(hours ? { hours } : {}),
     };
+    // Only a stamped entry depends on the hours, so only it is frozen by a
+    // Condition; the rest are tested over every hour and stay live.
+    const frozen = shown?.condition ? { filter: null, condition: shown.condition.name } : {};
     return context.map((entry) =>
-      dependsOnVariable(entry.key) || entry.key === HOURS_KEY ? { ...entry, chosenOn } : entry,
+      dependsOnVariable(entry.key) || entry.key === HOURS_KEY
+        ? { ...entry, chosenOn, ...frozen }
+        : entry,
     );
   };
   const contextColumns: BrowseColumn[] = context.map((entry) => ({

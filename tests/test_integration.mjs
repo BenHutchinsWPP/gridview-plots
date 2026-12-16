@@ -911,7 +911,7 @@ await check('the hourly export reaches app state only through its host', () => {
   );
   assert.match(
     MAIN_TS,
-    /const exportContext = drawContextOf\(drawSource, \(\) => query\.filters, createScratchPool\(\)\)/,
+    /const exportContext = drawContextOf\(drawSource, filtersNow, createScratchPool\(\)\)/,
     'the export context has a one-set pool',
   );
 });

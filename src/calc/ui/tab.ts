@@ -19,7 +19,7 @@ import { calculationRef, type Calculation } from '../model';
 import { CALC_TAB_ID } from '../ids';
 import { printFormula } from '../expr';
 import { spanText, type CalcResult } from '../engine';
-import { filtersKey } from '../../app/browse-scope';
+import { conditionNotes, filtersKey } from '../../app/browse-scope';
 import type { Filters } from '../../model/types';
 import {
   statColumnsFrom,
@@ -142,6 +142,12 @@ export function buildCalculationTab(input: CalculationTabInput): BrowseTab {
   else if (calcs.length === 0) notes.push(EMPTY_NOTE);
   if (anyCheck) notes.push(CHECK_NOTE);
   if (input.filters.tou !== null && calcs.length > 0) notes.push(TOU_NOTE);
+  notes.push(
+    ...conditionNotes(
+      input.filters.condition,
+      results.map((result) => (result?.ok ? result.span : null)),
+    ),
+  );
 
   return {
     id: CALC_TAB_ID,

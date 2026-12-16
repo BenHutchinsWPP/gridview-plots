@@ -6,7 +6,7 @@
 import { savedCellCoverage } from '../coverage';
 import { savedHoursOnSlot, YEAR_SLOT_HOURS } from '../../model/calendar';
 import { allAreas } from './groupings';
-import type { Filters, HoursPresent, TouCodes } from '../../model/types';
+import type { Filters, HoursPresent, RailFilters, TouCodes } from '../../model/types';
 
 export type BoxDim = 'case' | 'year' | 'month' | 'hourOfDay' | 'dayOfWeek' | 'season' | 'area';
 
@@ -24,9 +24,18 @@ export const BOX_DIMS: readonly BoxDim[] = [
 export interface AreaQuery {
   /** `Case.id`s, never filenames or names, so a rename rewrites nothing. */
   readonly cases: readonly string[];
-  readonly filters: Filters;
+  readonly filters: RailFilters;
+  /** The Calculation chosen as the Condition, by id; null is none. Never
+   * saved, and cleared by a restore, which mints the ids afresh. */
+  readonly conditionId: string | null;
   /** Each chart pane's box dimension, by pane: four, one per pane. */
   readonly boxDims: readonly BoxDim[];
+}
+
+/** The query as everything but the rail reads it: the hour filters with the
+ * Condition resolved (`filtersNow`). */
+export interface ResolvedQuery extends Omit<AreaQuery, 'filters' | 'conditionId'> {
+  readonly filters: Filters;
 }
 
 /** Mirrors data/area/aggregation-rules.json; see its `contract`. Branch on

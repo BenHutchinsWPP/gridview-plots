@@ -304,6 +304,7 @@ export function createBrowseDrawer(
       daysOfWeek: null,
       seasons: null,
       tou: null,
+      condition: null,
     },
     caseLabel: (caseId) => caseId,
     spanOfRow: () => YEARLESS,

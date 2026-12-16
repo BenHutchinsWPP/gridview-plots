@@ -22,6 +22,7 @@
 
 import {
   CASE_COLUMN_KEY,
+  chosenUnder,
   dependsOnVariable,
   readableEntry,
   readChosenOn,
@@ -99,6 +100,7 @@ const EVERY_HOUR: Filters = {
   daysOfWeek: null,
   seasons: null,
   tou: null,
+  condition: null,
 };
 
 const DRAWN_AS_PINNED = 'drawn with the members it was pinned with.';
@@ -261,6 +263,13 @@ function derive(
   const tests: { entry: Partial<FilterContextEntry>; filter: ColumnFilter; at: number }[] = [];
   for (const [at, entry] of entries.entries()) {
     if (!readableEntry(entry)) {
+      const condition = chosenUnder(entry);
+      if (condition !== undefined) {
+        return fallback(
+          `${said(entry)} was chosen under Condition ${condition}: ${DRAWN_AS_PINNED}`,
+          at,
+        );
+      }
       return fallback(
         `${said(entry)}: this pin's saved filter could not be read: ${DRAWN_AS_PINNED}`,
         at,

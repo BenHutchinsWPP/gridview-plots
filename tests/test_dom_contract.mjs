@@ -1901,6 +1901,13 @@ console.log(
   assert.deepEqual(patches.pop(), { years: null }, "the group's clear");
   assert.equal(folded, false, 'the clear keeps its click from folding the group');
 
+  rail.reset();
+  assert.deepEqual(
+    patches.pop(),
+    { ...filters, conditionId: null },
+    'clearing every filter clears the Condition in the same change',
+  );
+
   // Unloading a Case: main.ts prunes the filter to the years still loaded.
   const chosen = new Set([2035, 2037]);
   assert.deepEqual(yearsStillLoaded(chosen, [2035, 2036]), new Set([2035]));

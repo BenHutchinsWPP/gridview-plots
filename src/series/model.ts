@@ -15,6 +15,7 @@ import { createScratch, quantiles, stats } from '../kernels';
 import type { LookupVariant, LookupTable } from '../lookups/types';
 import { lookupFor } from '../lookups/store';
 import { bucketLabelFor } from '../lookups/reduce';
+import { conditionRefusal, spanOfTable } from '../model/calendar';
 import type { Filters } from '../model/types';
 import type { CaseSeries } from '../ui/charts';
 import type { RangeLimits } from './range';
@@ -192,8 +193,10 @@ export type SeriesResolver = (
 export type ResolverMap = Readonly<Partial<Record<TableKind, SeriesResolver>>>;
 
 /**
- * Dispatch, and nothing else. A kind with no resolver registered refuses BY
- * NAME rather than throwing or drawing nothing.
+ * Dispatch, and nothing else a kind could decide. A kind with no resolver
+ * registered refuses BY NAME rather than throwing or drawing nothing, and a
+ * Condition that leaves this table no hour refuses here, once for every kind:
+ * the resolver hands back blank hours and no reason.
  */
 export function resolveSeries(
   resolvers: ResolverMap,
@@ -212,7 +215,18 @@ export function resolveSeries(
       buffers,
     );
   }
-  const resolved = resolver(spec, table, filters, buffers, options);
+  let resolved = resolver(spec, table, filters, buffers, options);
+  // After the kind's own refusal, which clearing the Condition would not lift.
+  const unkept = conditionRefusal(filters.condition, spanOfTable(table));
+  if (unkept !== undefined && resolved.values !== null) {
+    resolved = refusedSeries(
+      options,
+      resolved.quantity ?? spec.source.quantity,
+      unkept,
+      buffers,
+      resolved.unit,
+    );
+  }
   resolved.spec = spec;
   return resolved;
 }

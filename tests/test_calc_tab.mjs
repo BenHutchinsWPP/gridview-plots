@@ -115,6 +115,7 @@ function session(build = (d) => d) {
     engine,
     hasCases: () => state.cases,
     filters: () => state.filters,
+    conditionId: () => null,
     pinned: () => state.pins,
     replacePins(entries, rescaled) {
       state.calls.push({ ids: entries.map((e) => e.ref.id), rescaled });

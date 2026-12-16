@@ -9,7 +9,7 @@
 import {
   FEB_29_HOUR,
   realHours,
-  STAND_IN_YEAR,
+  YEARLESS,
   statedFirstYear,
   YEAR_SLOT_HOURS,
   type YearSpan,
@@ -310,22 +310,9 @@ function seriesRead(
   return { testedOn, starts };
 }
 
-/** A span for a Condition that did not compute: an upstream's, else a single
- * year with no stated one. */
-function fallbackSpan(
-  calc: Calculation,
-  resultOf: (id: string) => CalcResult | undefined,
-): YearSpan {
-  for (const op of Array.isArray(calc.operands) ? calc.operands : []) {
-    const under = (op as { calculation?: unknown } | null)?.calculation;
-    const got = typeof under === 'string' ? resultOf(under) : undefined;
-    if (got?.ok === true) return got.span;
-  }
-  return { firstYear: STAND_IN_YEAR, numYears: 1, yearless: true };
-}
-
 /** The hours a Condition keeps: 1 exactly where the result is finite and not
- * zero, so a blank hour (NaN) and Feb 29 are 0. Refused for any reason, it
+ * zero, 2 where it is blank (Feb 29 too), so "never true" and "nothing to
+ * test" can be told apart. Refused for any reason, it
  * keeps nothing and says why. `resultOf` is the engine's, for the Cases and
  * years an upstream Calculation read. */
 export function hoursOf(
@@ -335,16 +322,25 @@ export function hoursOf(
   caseLabel: (caseId: string) => string,
   resultOf: (id: string) => CalcResult | undefined,
 ): HourCondition {
-  const { testedOn, starts } = seriesRead(calc, result, store, caseLabel, resultOf);
+  // A refused one names its Cases without years: an upstream Calculation that
+  // is refused is worked out again at every ask, and this is read at every draw.
+  const { testedOn, starts } = seriesRead(
+    calc,
+    result,
+    store,
+    caseLabel,
+    result.ok ? resultOf : () => undefined,
+  );
   const refuse = (why: string, span: YearSpan): HourCondition => ({
     id: calc.id,
     name: calc.name,
     testedOn,
     span,
     keep: new Uint8Array(span.numYears * YEAR_SLOT_HOURS),
+    key: result.key,
     refusal: why,
   });
-  if (!result.ok) return refuse(result.refusal, fallbackSpan(calc, resultOf));
+  if (!result.ok) return refuse(result.refusal, YEARLESS);
   const span = result.span;
   const problem = conditionProblem(calc, store);
   if (problem !== undefined) return refuse(problem, span);
@@ -363,9 +359,9 @@ export function hoursOf(
   const n = Math.min(keep.length, plane.length);
   for (let h = 0; h < n; h++) {
     const v = plane[h];
-    keep[h] = Number.isFinite(v) && v !== 0 ? 1 : 0;
+    keep[h] = !Number.isFinite(v) ? 2 : v !== 0 ? 1 : 0;
   }
-  return { id: calc.id, name: calc.name, testedOn, span, keep };
+  return { id: calc.id, name: calc.name, testedOn, span, keep, key: result.key };
 }
 
 /** What the rail says of a Condition's plane: hours true, hours blank and the

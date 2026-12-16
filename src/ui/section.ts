@@ -11,7 +11,7 @@
 // filters down for a bus-only study.
 
 import type { DateSet } from '../model/date-range';
-import type { Filters } from '../model/types';
+import type { RailChange } from '../model/types';
 import type { FigureCapture } from '../figure/build';
 import { within } from './dom';
 import { createFilterRail, type FilterRail } from './filter-rail';
@@ -35,7 +35,7 @@ export function mountSection(
   handlers: {
     /** The box plot's entity dimension, offered in every pane beside Case. */
     entityDim: string;
-    onFiltersChange(patch: Partial<Filters>): void;
+    onFiltersChange(patch: RailChange): void;
     onBoxDimChange(pane: number, dim: string): void;
     onFigure(capture: FigureCapture, shown: { wholeYear: boolean }): void;
     onDatesChange(dates: DateSet | null): void;

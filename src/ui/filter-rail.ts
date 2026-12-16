@@ -14,7 +14,7 @@
 // filter state.
 
 import { DAY_NAMES, SEASON_NAMES, TOU_LABELS, type YearSpan } from '../model/calendar';
-import type { Filters } from '../model/types';
+import type { RailChange, RailFilters } from '../model/types';
 import { createChipGrid } from './chips';
 import { createDateStrip } from './date-strip';
 import { within } from './dom';
@@ -23,7 +23,7 @@ export interface FilterRail {
   /** `spans`: the loaded Cases' spans, for the date strip. `years`: every
    * year they cover, ascending, for the year chips. */
   render(
-    query: { readonly filters: Filters },
+    query: { readonly filters: RailFilters },
     spans: readonly YearSpan[],
     years: readonly number[],
   ): void;
@@ -32,7 +32,7 @@ export interface FilterRail {
 }
 
 /** Each filter by its rail label, in rail order, for the collapsed title. */
-const FILTER_NAMES: Record<keyof Filters, string> = {
+const FILTER_NAMES: Record<keyof RailFilters, string> = {
   years: 'Years',
   dates: 'Dates',
   hoursOfDay: 'Hour',
@@ -44,7 +44,7 @@ const FILTER_NAMES: Record<keyof Filters, string> = {
 /** Wire the rail inside `root` (one section clone). Called once per page. */
 export function createFilterRail(
   root: HTMLElement,
-  onFiltersChange: (patch: Partial<Filters>) => void,
+  onFiltersChange: (patch: RailChange) => void,
 ): FilterRail {
   const yearGroup = within(root, '[data-el="year-group"]');
   const yearChips = createChipGrid<number>(within(root, '[data-el="year-chips"]'), [], (next) =>
@@ -82,6 +82,7 @@ export function createFilterRail(
       daysOfWeek: null,
       seasons: null,
       tou: null,
+      conditionId: null,
     });
   }
 
@@ -96,7 +97,7 @@ export function createFilterRail(
     if (!key) return;
     // The clear sits on its filter's fold line: it clears, and folds nothing.
     event.preventDefault();
-    onFiltersChange({ [key]: null } as Partial<Filters>);
+    onFiltersChange({ [key]: null } as RailChange);
   });
 
   return {
@@ -113,9 +114,9 @@ export function createFilterRail(
       seasonChips.render(query.filters.seasons);
       touChips.render(query.filters.tou);
       for (const button of filtersSection.querySelectorAll<HTMLButtonElement>('.filter-clear')) {
-        button.disabled = query.filters[button.dataset.filter as keyof Filters] === null;
+        button.disabled = query.filters[button.dataset.filter as keyof RailFilters] === null;
       }
-      const on = (Object.keys(FILTER_NAMES) as (keyof Filters)[])
+      const on = (Object.keys(FILTER_NAMES) as (keyof RailFilters)[])
         .filter((key) => query.filters[key] !== null)
         .map((key) => FILTER_NAMES[key]);
       filtersOn.textContent = on.length === 0 ? '' : `· ${on.join(', ')}`;

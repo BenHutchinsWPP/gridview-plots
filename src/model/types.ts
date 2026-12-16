@@ -15,7 +15,19 @@ export interface Filters {
   readonly daysOfWeek: Set<number> | null; // 0-6, 0 = Monday .. 6 = Sunday
   readonly seasons: Set<string> | null; // 'Winter' | 'Spring' | 'Summer' | 'Fall'
   readonly tou: Set<string> | null; // e.g. 'OnPeak' | 'OffPeak' -- read from file data, never derived
+  readonly condition: HourCondition | null; // resolved by `filtersNow`, joined to the rest by "and"
 }
+
+/** The hour filters as the query stores them: choices only. The chosen
+ * Condition is an id beside them, so a reader that skips `filtersNow`
+ * (src/app/condition-filter.ts) does not compile. */
+export type RailFilters = Omit<Filters, 'condition'>;
+
+/** What one control of the rail changes: a key left out keeps its value. */
+export type RailChange = Partial<RailFilters> & {
+  /** The Calculation that is the Condition; null is none. */
+  readonly conditionId?: string | null;
+};
 
 /** The hours a Condition keeps, resolved. */
 export interface HourCondition {
@@ -23,8 +35,10 @@ export interface HourCondition {
   readonly name: string;
   readonly testedOn: string; // "Base 2030"; every Case and year it reads
   readonly span: YearSpan;
-  readonly keep: Uint8Array; // span.numYears slots, 1 = true
-  readonly refusal?: string; // then `keep` is all 0
+  /** span.numYears slots: 1 true, 0 false, 2 no value to test. Only 1 is kept. */
+  readonly keep: Uint8Array;
+  readonly key: string; // its result's: moves when the hours may have, never saved
+  readonly refusal?: string; // then `keep` holds no 1
 }
 
 /** 'grid' shows the 2x2 layout; 1-4 focuses a pane (keys `1`-`4`, `Esc` back).
